@@ -122,7 +122,7 @@ getrandom = { version = "0.4", features = ["sys_rng"] }
 # file through `ed25519-dalek`.
 curve25519-dalek = "5"
 # Certificates for tests, with the features `cave-certs` builds it with.
-rcgen = { version = "0.13", features = ["pem", "x509-parser"] }
+rcgen = { version = "0.14", features = ["pem", "x509-parser"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # A thread whose new files belong to another user, as on some network drives.

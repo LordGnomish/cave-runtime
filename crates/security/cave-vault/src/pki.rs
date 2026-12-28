@@ -8,8 +8,8 @@
 use crate::models::{CertSubject, PKICert};
 use chrono::{DateTime, Utc};
 use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType,
-    ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, SanType,
+    BasicConstraints, CertificateParams, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType,
 };
 use std::collections::HashMap;
 use thiserror::Error;
@@ -38,8 +38,7 @@ impl From<rcgen::Error> for PKIError {
 
 /// Live rcgen CA state stored in VaultStore — needed to sign leaf certs.
 pub struct CaState {
-    pub cert: Certificate,
-    pub key_pair: KeyPair,
+    pub issuer: Issuer<'static, KeyPair>,
     pub cert_pem: String,
     pub key_pem: String,
     pub serial: String,
@@ -73,14 +72,14 @@ pub fn generate_root_ca(
     params.not_after = not_after;
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
 
-    let key_pair = KeyPair::generate().map_err(PKIError::from)?;
+    let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(PKIError::from)?;
     let cert = params.self_signed(&key_pair).map_err(PKIError::from)?;
 
     let cert_pem = cert.pem();
     let key_pem = key_pair.serialize_pem();
     let serial = format!("{:032x}", Uuid::new_v4().as_u128());
 
-    Ok(CaState { cert, key_pair, cert_pem, key_pem, serial })
+    Ok(CaState { issuer: Issuer::new(params, key_pair), cert_pem, key_pem, serial })
 }
 
 /// Issue a leaf certificate signed by the root CA.
@@ -124,7 +123,7 @@ pub fn issue_certificate(
         .collect();
 
     for name in &all_dns {
-        if let Ok(ia5) = rcgen::Ia5String::try_from(name.as_str()) {
+        if let Ok(ia5) = rcgen::string::Ia5String::try_from(name.as_str()) {
             params.subject_alt_names.push(SanType::DnsName(ia5));
         }
     }
@@ -134,9 +133,9 @@ pub fn issue_certificate(
         }
     }
 
-    let leaf_key = KeyPair::generate().map_err(PKIError::from)?;
+    let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(PKIError::from)?;
     let leaf_cert = params
-        .signed_by(&leaf_key, &ca.cert, &ca.key_pair)
+        .signed_by(&leaf_key, &ca.issuer)
         .map_err(PKIError::from)?;
 
     let cert_pem = leaf_cert.pem();

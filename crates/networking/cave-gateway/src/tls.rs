@@ -342,7 +342,7 @@ mod tests {
     #[test]
     fn a_client_gets_the_hybrid_group_if_it_can() {
         let made = rcgen::generate_simple_self_signed(["example.com".into()]).unwrap();
-        let (certificate, key) = (made.cert.pem(), made.key_pair.serialize_pem());
+        let (certificate, key) = (made.cert.pem(), made.signing_key.serialize_pem());
         let resolver = SniCertResolver::new();
         let names = ["example.com".to_owned()];
         resolver.add_cert(&names, &certificate, &key).unwrap();

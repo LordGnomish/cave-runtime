@@ -6,7 +6,10 @@
 use super::{Running, code, get, message, send};
 use crate::cluster::join;
 use crate::cluster_runtime::is_node_name;
-use rcgen::{CertificateParams, DnType, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose};
+use rcgen::{
+    CertificateParams, DnType, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose,
+    PublicKeyData as _,
+};
 use reqwest::Method;
 use rustls::pki_types::{CertificateDer, pem::PemObject as _};
 use serde_json::{Value, json};
@@ -76,7 +79,7 @@ async fn a_new_node_has_its_own_object_and_nothing_else() {
 #[tokio::test]
 async fn a_certificate_says_which_node_it_is_and_no_more() {
     let cluster = Running::new().await;
-    let key = KeyPair::generate().unwrap();
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let hosts = vec![
         "localhost".to_string(),
         "127.0.0.1".into(),
@@ -109,7 +112,7 @@ async fn a_certificate_says_which_node_it_is_and_no_more() {
         certificate.subject().to_string(),
         "CN=system:node:worker-1, O=system:nodes"
     );
-    assert_eq!(certificate.public_key().raw, key.public_key_der());
+    assert_eq!(certificate.public_key().raw, key.subject_public_key_info());
     let mut extensions: Vec<String> = vec![];
     for extension in certificate.extensions() {
         extensions.push(match extension.parsed_extension() {
@@ -154,7 +157,7 @@ async fn a_node_has_a_name_that_kubernetes_takes() {
     let nobody = cluster.client(None);
     let request = CertificateParams::default();
     let request = request
-        .serialize_request(&KeyPair::generate().unwrap())
+        .serialize_request(&KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap())
         .unwrap();
     let request = request.pem().unwrap();
     let longest = format!("{}a", "a.".repeat(126));

@@ -37,8 +37,7 @@ In CI `cargo-deny` compares the licence of every package with the list in
    the program would stand on, such as a database, an async runtime or a web
    framework.
 5. **It is the newest stable version** (gate 6), or `Cargo.toml` says why not.
-   Two are behind for a reason: `x509-parser` 0.16 is the one that `rcgen` 0.13
-   has, and `jiff` 0.2 is in the types of `k8s-openapi`.
+   One is behind for a reason: `jiff` 0.2 is in the types of `k8s-openapi`.
 6. **Newer versions come by themselves,** from Dependabot so far and from
    Renovate with [#108][108]: what fits together in one pull request, and a new
    major version alone. Before that one, tests hold what the old version does,
@@ -63,7 +62,7 @@ In CI `cargo-deny` compares the licence of every package with the list in
 | `subtle` 2 | comparing in constant time | cave-auth | BSD-3-Clause | [#64][64] |
 | `tonic`, `tonic-prost`, `tonic-prost-build` 0.14 | gRPC for etcd's clients | cave-etcd | MIT | [#76][76] |
 | `unicode-normalization` 0.1 | passwords (RFC 8265) | cave-auth | (MIT or Apache-2.0) and Unicode-3.0 | [#85][85] |
-| `x509-parser` 0.16 | whose a client certificate is | cave-auth, cave-identity, cave-kubelet, cave-runtime | MIT or Apache-2.0 | [#63][63], [#64][64], [#73][73], [#74][74] |
+| `x509-parser` 0.18 | whose a client certificate is | cave-auth, cave-identity, cave-kubelet, cave-runtime | MIT or Apache-2.0 | [#63][63], [#64][64], [#73][73], [#74][74] |
 | `xattr` 1 | attributes of files in layers | cave-cri | MIT or Apache-2.0 | [#67][67] |
 | `yaml_serde` 0.10 | YAML, in place of `serde_yaml`, which has ended | 19 crates, `tools/night-pump` | MIT or Apache-2.0 | [#138][138] |
 | `zeroize` 1 | clearing secrets from memory | cave-auth | Apache-2.0 or MIT | [#64][64] |

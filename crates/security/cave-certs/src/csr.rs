@@ -56,7 +56,7 @@ impl CsrBuilder {
             return Err(CsrError::NoDomains);
         }
 
-        let key_pair = KeyPair::generate()?;
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
         let private_key_pem = key_pair.serialize_pem();
 
         let mut cert_params = CertificateParams::default();

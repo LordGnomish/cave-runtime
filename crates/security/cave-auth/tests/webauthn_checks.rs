@@ -23,7 +23,8 @@ use cave_auth::webauthn::registration::{
 use ciborium::value::Value;
 use ed25519_dalek::{Signer as _, SigningKey};
 use rcgen::{
-    BasicConstraints, CertificateParams, CustomExtension, DnType, IsCa, KeyPair, KeyUsagePurpose,
+    BasicConstraints, CertificateParams, CustomExtension, DnType, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -315,7 +316,7 @@ impl Default for Attestation {
 }
 
 fn authority() -> (rcgen::Certificate, KeyPair) {
-    let key = KeyPair::generate().expect("a key");
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let mut params = CertificateParams::default();
     params
         .distinguished_name
@@ -328,7 +329,8 @@ fn authority() -> (rcgen::Certificate, KeyPair) {
 
 impl Attestation {
     fn issue(&self, issuer: &rcgen::Certificate, issuer_key: &KeyPair) -> (Vec<u8>, KeyPair) {
-        let key = KeyPair::generate().expect("a key");
+        let issuer = Issuer::from_ca_cert_der(issuer.der(), issuer_key).expect("an authority");
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         let mut params = CertificateParams::default();
         params.distinguished_name = rcgen::DistinguishedName::new();
         for (kind, value) in [
@@ -351,9 +353,7 @@ impl Attestation {
             extension.set_criticality(self.aaguid_critical);
             params.custom_extensions.push(extension);
         }
-        let certificate = params
-            .signed_by(&key, issuer, issuer_key)
-            .expect("a certificate");
+        let certificate = params.signed_by(&key, &issuer).expect("a certificate");
         (certificate.der().to_vec(), key)
     }
 }
@@ -416,7 +416,7 @@ fn a_packed_attestation_is_signed_with_the_key_of_its_certificate() {
     assert!(finish(packed(-7, good.clone(), chain.clone()), &anchors));
 
     // Another key, other data, another algorithm, no signature.
-    let other = KeyPair::generate().expect("a key");
+    let other = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     assert!(!finish(
         packed(-7, es256(&other, &data), chain.clone()),
         &anchors
@@ -476,13 +476,14 @@ fn an_attestation_certificate_has_the_fields_of_section_8_2_1() {
 
 #[test]
 fn a_chain_is_followed_to_the_anchor() {
-    let root_key = KeyPair::generate().expect("a key");
-    let intermediate_key = KeyPair::generate().expect("a key");
+    let root_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+    let intermediate_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let build = |root_length: u8, is_ca: IsCa, usages: Vec<KeyUsagePurpose>| {
         let mut params = CertificateParams::default();
         params.distinguished_name.push(DnType::CommonName, "Root");
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(root_length));
         let root = params.self_signed(&root_key).expect("a certificate");
+        let root_issuer = Issuer::new(params, &root_key);
         let mut params = CertificateParams::default();
         params
             .distinguished_name
@@ -490,7 +491,7 @@ fn a_chain_is_followed_to_the_anchor() {
         params.is_ca = is_ca;
         params.key_usages = usages;
         let intermediate = params
-            .signed_by(&intermediate_key, &root, &root_key)
+            .signed_by(&intermediate_key, &root_issuer)
             .expect("a certificate");
         let (leaf, key) = Attestation::default().issue(&intermediate, &intermediate_key);
         let registration = Registration::new();
@@ -530,7 +531,7 @@ fn attested_by(
     change: impl FnOnce(&mut CertificateParams),
     altered: impl FnOnce(Vec<u8>, &KeyPair) -> Vec<u8>,
 ) -> bool {
-    let root_key = KeyPair::generate().expect("a key");
+    let root_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let mut params = CertificateParams::default();
     params.distinguished_name.push(DnType::CommonName, "Root");
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));

@@ -38,7 +38,7 @@ http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server", "server-auto", "service", "tokio"] }
-rcgen = "0.13"
+rcgen = "0.14"
 cave-core = { path = "../../core/cave-core", features = ["tls"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 sha2 = { workspace = true }

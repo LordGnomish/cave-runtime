@@ -11,8 +11,8 @@ use crate::server_ca::{CaKey, X509Authority2};
 use crate::spiffe_id::parse_spiffe_id;
 use chrono::{DateTime, Utc};
 use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType,
-    ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, SanType,
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
+    Issuer, KeyPair, KeyUsagePurpose, PublicKeyData as _, SanType,
 };
 use std::time::SystemTime;
 use x509_parser::oid_registry::{
@@ -71,13 +71,11 @@ pub(crate) fn root(domain: &TrustDomain, key: &CaKey) -> Result<Vec<u8>> {
     Ok(made.map_err(no_certificate)?.der().to_vec())
 }
 
-/// The certificate of an authority as the one that signs, and its key.
-fn issuer(authority: &X509Authority2) -> Result<(Certificate, KeyPair)> {
+/// An authority as the one that signs: its name and its key.
+fn issuer(authority: &X509Authority2) -> Result<Issuer<'static, KeyPair>> {
     let pair = pair_of(&authority.key)?;
     let der = authority.cert_der.clone().into();
-    let params = CertificateParams::from_ca_cert_der(&der).map_err(no_certificate)?;
-    let certificate = params.self_signed(&pair).map_err(no_certificate)?;
-    Ok((certificate, pair))
+    Issuer::from_ca_cert_der(&der, pair).map_err(no_certificate)
 }
 
 /// The certificate of an intermediate, signed by the root.
@@ -86,8 +84,8 @@ pub(crate) fn intermediate(
     key: &CaKey,
     root: &X509Authority2,
 ) -> Result<Vec<u8>> {
-    let (issuer, issuer_key) = issuer(root)?;
-    let made = of_authority(domain, key, 0)?.signed_by(&pair_of(key)?, &issuer, &issuer_key);
+    let issuer = issuer(root)?;
+    let made = of_authority(domain, key, 0)?.signed_by(&pair_of(key)?, &issuer);
     Ok(made.map_err(no_certificate)?.der().to_vec())
 }
 
@@ -99,10 +97,10 @@ pub(crate) fn leaf(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Result<Vec<u8>> {
-    let (issuer, issuer_key) = issuer(authority)?;
+    let issuer = issuer(authority)?;
     let mut params = params(id, start, end)?;
     let own = KeyPair::try_from(private_key).map_err(no_certificate)?;
-    let name = keys::thumbprint(&own.public_key_der());
+    let name = keys::thumbprint(&own.subject_public_key_info());
     let name = name.ok_or_else(|| no_certificate("not a P-256 key"))?;
     params.distinguished_name.push(DnType::CommonName, name);
     params.key_usages = vec![
@@ -113,7 +111,7 @@ pub(crate) fn leaf(
         ExtendedKeyUsagePurpose::ServerAuth,
         ExtendedKeyUsagePurpose::ClientAuth,
     ];
-    let made = params.signed_by(&own, &issuer, &issuer_key);
+    let made = params.signed_by(&own, &issuer);
     Ok(made.map_err(no_certificate)?.der().to_vec())
 }
 

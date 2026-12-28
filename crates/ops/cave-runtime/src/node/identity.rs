@@ -99,12 +99,13 @@ fn role(user: &str, rules: Value) -> [Value; 2] {
 /// A client that asks the apiserver of `cluster` at `address` as `who`.
 pub fn client(cluster: &ClusterRuntime, address: &str, who: Who<'_>) -> Result<Client> {
     let authority = &cluster.authority.pem;
-    let (ca, ca_key) = cluster::signing_authority(&cluster.data_dir, authority)?;
-    let key = KeyPair::generate().map_err(|e| anyhow!("a key: {e}"))?;
+    let ca = cluster::signing_authority(&cluster.data_dir, authority)?;
+    let key =
+        KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(|e| anyhow!("a key: {e}"))?;
     let mut certificate = cluster::client_certificate(&who.user(), who.group());
     // It ends with the program, which can run longer than a year.
     certificate.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(3650);
-    let certificate = certificate.signed_by(&key, &ca, &ca_key);
+    let certificate = certificate.signed_by(&key, &ca);
     let certificate = certificate
         .map_err(|e| anyhow!("a certificate: {e}"))?
         .pem();

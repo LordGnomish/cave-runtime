@@ -62,7 +62,7 @@ futures = "0.3"
 
 [dev-dependencies]
 # A certificate for the tests of src/server/dot.rs.
-rcgen = { version = "0.13", features = ["pem"] }
+rcgen = { version = "0.14", features = ["pem"] }
 proptest = "1"
 tempfile = "3"
 # With a clock that tests can move.

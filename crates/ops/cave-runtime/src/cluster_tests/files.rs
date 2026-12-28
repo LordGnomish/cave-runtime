@@ -6,6 +6,7 @@ use super::{CLUSTER, new_cluster};
 use crate::cluster::init;
 use crate::cluster_runtime::ClusterRuntime;
 use base64::Engine as _;
+use rcgen::PKCS_ECDSA_P256_SHA256;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -54,6 +55,40 @@ fn with_a_secret(folder: &Path) -> Vec<PathBuf> {
     });
     files.sort();
     files
+}
+
+/// The other programs of a cluster, and nodes of an older version, know what to
+/// do with these: ECDSA with P-256.
+#[test]
+fn the_keys_of_a_cluster_are_of_the_curve_p_256() {
+    let folder = TempDir::new().unwrap();
+    new_cluster(folder.path());
+    let (files, _) = below(&folder.path().join("pki"));
+    let read = |extension: &str| -> Vec<(String, String)> {
+        let of_kind = files
+            .iter()
+            .filter(|file| file.extension().is_some_and(|e| e == extension));
+        of_kind
+            .map(|file| {
+                (
+                    file.display().to_string(),
+                    fs::read_to_string(file).unwrap(),
+                )
+            })
+            .collect()
+    };
+    let (keys, certificates) = (read("key"), read("crt"));
+    assert!(keys.len() > 2 && certificates.len() > 2);
+    for (file, pem) in keys {
+        let key = rcgen::KeyPair::from_pem(&pem).unwrap();
+        assert!(key.is_compatible(&PKCS_ECDSA_P256_SHA256), "{file}");
+    }
+    for (file, pem) in certificates {
+        let (_, pem) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).unwrap();
+        let certificate = pem.parse_x509().unwrap();
+        let signed_with = certificate.signature_algorithm.algorithm.to_id_string();
+        assert_eq!(signed_with, "1.2.840.10045.4.3.2", "{file}");
+    }
 }
 
 #[test]

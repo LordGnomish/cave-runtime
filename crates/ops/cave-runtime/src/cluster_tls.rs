@@ -398,7 +398,9 @@ mod tests {
             .distinguished_name
             .push(DnType::OrganizationName, "developers");
         params.not_after = time::OffsetDateTime::from_unix_timestamp(1_900_000_000).unwrap();
-        let certificate = params.self_signed(&KeyPair::generate().unwrap()).unwrap();
+        let certificate = params
+            .self_signed(&KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap())
+            .unwrap();
         let caller = Caller::with(certificate.der()).unwrap();
         let alice = Identity {
             user: "alice".into(),

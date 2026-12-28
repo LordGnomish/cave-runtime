@@ -31,4 +31,4 @@ rustls-pki-types = { version = "1", features = ["std"] }
 proptest = "1"
 tokio          = { workspace = true }
 tempfile       = "3"
-rcgen          = "0.13"
+rcgen          = "0.14"

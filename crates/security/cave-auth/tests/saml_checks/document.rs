@@ -45,7 +45,7 @@ enum Key {
 
 impl Signer {
     pub fn ecdsa() -> Self {
-        let key = KeyPair::generate().expect("a key");
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         Self {
             certificate: certificate(&key, 2100),
             key: Key::Ecdsa(key),

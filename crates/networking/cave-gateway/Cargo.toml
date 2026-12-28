@@ -50,7 +50,7 @@ futures = "0.3"
 
 [dev-dependencies]
 # A certificate for the tests of src/tls.rs.
-rcgen = { version = "0.13", features = ["pem"] }
+rcgen = { version = "0.14", features = ["pem"] }
 cave-core = { path = "../../core/cave-core", features = ["http-testing"] }
 tower = { workspace = true, features = ["util"] }
 proptest = "1"

@@ -23,13 +23,17 @@ mod who;
 use crate::cluster::init;
 use crate::cluster_runtime::{ClusterRuntime, Ports};
 use cave_apiserver::access::Identity;
-use rcgen::{CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair};
+use rcgen::{
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
+    Issuer, KeyPair, KeyUsagePurpose,
+};
 use reqwest::{Client, Method};
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
 use tempfile::TempDir;
+use x509_parser::pem::parse_x509_pem;
 
 const CLUSTER: &str = "test-cluster";
 
@@ -50,7 +54,8 @@ fn administrator() -> Identity {
 
 /// Somebody who signs certificates.
 struct Authority {
-    certificate: rcgen::Certificate,
+    /// Its own, in PEM.
+    certificate: String,
     key: KeyPair,
 }
 
@@ -59,16 +64,29 @@ impl Authority {
     fn of(folder: &Path) -> Self {
         let read = |name| fs::read_to_string(folder.join("pki").join(name)).unwrap();
         let key = KeyPair::from_pem(&read("ca.key")).unwrap();
-        let params = CertificateParams::from_ca_cert_pem(&read("ca.crt")).unwrap();
-        let certificate = params.self_signed(&key).unwrap();
-        Self { certificate, key }
+        Self {
+            certificate: read("ca.crt"),
+            key,
+        }
     }
 
     /// Another one that has the same name and says the same about itself.
     fn like(other: &Self) -> Self {
-        let params = CertificateParams::from_ca_cert_pem(&other.certificate.pem()).unwrap();
-        let key = KeyPair::generate().unwrap();
-        let certificate = params.self_signed(&key).unwrap();
+        let (_, read) = parse_x509_pem(other.certificate.as_bytes()).unwrap();
+        let read = read.parse_x509().unwrap();
+        let mut params = CertificateParams::default();
+        params.distinguished_name = DistinguishedName::new();
+        for attribute in read.subject().iter_attributes() {
+            let kind: Vec<u64> = attribute.attr_type().iter().unwrap().collect();
+            let kind = DnType::from_oid(&kind);
+            params
+                .distinguished_name
+                .push(kind, attribute.as_str().unwrap());
+        }
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let certificate = params.self_signed(&key).unwrap().pem();
         Self { certificate, key }
     }
 
@@ -98,8 +116,9 @@ impl Authority {
         params.not_before = time::OffsetDateTime::now_utc() - time::Duration::hours(1);
         params.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(1);
         change(&mut params);
-        let key = KeyPair::generate().unwrap();
-        let signed = params.signed_by(&key, &self.certificate, &self.key);
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let issuer = Issuer::from_ca_cert_pem(&self.certificate, &self.key).unwrap();
+        let signed = params.signed_by(&key, &issuer);
         signed.unwrap().pem() + &key.serialize_pem()
     }
 }

@@ -15,7 +15,7 @@ use cave_apiserver::access::{PEERS, peer_user};
 use cave_auth::private_file;
 use clap::Subcommand;
 use rcgen::{
-    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose, SanType,
 };
 use serde::{Deserialize, Serialize};
@@ -278,20 +278,20 @@ fn create(
     // validate in a multi-node setup (each peer must trust a common
     // root). When the flag is unset, behaviour is unchanged.
     let root_cn = format!("cave-runtime root CA ({})", cluster_name);
-    let (ca_cert_pem, ca_cert, ca_key) = if reuse_existing_ca
+    let (ca_cert_pem, ca) = if reuse_existing_ca
         && pki_dir.join("ca.crt").exists()
         && pki_dir.join("ca.key").exists()
     {
         let ca_cert_pem = fs::read_to_string(pki_dir.join("ca.crt"))
             .with_context(|| format!("read {}", pki_dir.join("ca.crt").display()))?;
-        let (ca_cert, ca_key) = signing_authority(data_dir, &ca_cert_pem)?;
+        let ca = signing_authority(data_dir, &ca_cert_pem)?;
         info!("cluster init: reusing existing CA from pki/ca.crt");
-        (ca_cert_pem, ca_cert, ca_key)
+        (ca_cert_pem, ca)
     } else {
-        let (ca_cert_pem, ca_key_pem, ca_cert, ca_key) = generate_root_ca(&root_cn)?;
+        let (ca_cert_pem, ca_key_pem, ca) = generate_root_ca(&root_cn)?;
         fs::write(pki_dir.join("ca.crt"), &ca_cert_pem)?;
         write_secret(&pki_dir.join("ca.key"), &ca_key_pem)?;
-        (ca_cert_pem, ca_cert, ca_key)
+        (ca_cert_pem, ca)
     };
 
     let advertise_host = advertise_address
@@ -300,15 +300,15 @@ fn create(
         .unwrap_or("127.0.0.1")
         .to_string();
     for component in COMPONENTS {
-        let (leaf_cert, leaf_key) =
-            generate_leaf(&ca_cert, &ca_key, component, cluster_name, &advertise_host)?;
+        let (leaf_cert, leaf_key) = generate_leaf(&ca, component, cluster_name, &advertise_host)?;
         fs::write(pki_dir.join(format!("{}.crt", component)), &leaf_cert)?;
         write_secret(&pki_dir.join(format!("{}.key", component)), &leaf_key)?;
     }
 
-    make_peer_certificate(data_dir, &ca_cert, &ca_key, node_id)?;
+    make_peer_certificate(data_dir, &ca, node_id)?;
 
-    let sa_key = KeyPair::generate().map_err(|e| anyhow!("sa keypair: {e}"))?;
+    let sa_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .map_err(|e| anyhow!("sa keypair: {e}"))?;
     write_secret(&pki_dir.join("sa.key"), &sa_key.serialize_pem())?;
     fs::write(pki_dir.join("sa.pub"), sa_key.public_key_pem())?;
 
@@ -397,8 +397,13 @@ fn mint_bootstrap_token() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-fn generate_root_ca(common_name: &str) -> Result<(String, String, rcgen::Certificate, KeyPair)> {
-    let key = KeyPair::generate().map_err(|e| anyhow!("ca keypair: {e}"))?;
+/// Who signs the certificates of a cluster: the name of the authority, and its
+/// key.
+pub type Signer = Issuer<'static, KeyPair>;
+
+fn generate_root_ca(common_name: &str) -> Result<(String, String, Signer)> {
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .map_err(|e| anyhow!("ca keypair: {e}"))?;
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params
@@ -414,17 +419,17 @@ fn generate_root_ca(common_name: &str) -> Result<(String, String, rcgen::Certifi
     let cert = params
         .self_signed(&key)
         .map_err(|e| anyhow!("ca self_signed: {e}"))?;
-    Ok((cert.pem(), key.serialize_pem(), cert, key))
+    Ok((cert.pem(), key.serialize_pem(), Issuer::new(params, key)))
 }
 
 fn generate_leaf(
-    ca_cert: &rcgen::Certificate,
-    ca_key: &KeyPair,
+    ca: &Signer,
     component: &str,
     cluster_name: &str,
     advertise_host: &str,
 ) -> Result<(String, String)> {
-    let key = KeyPair::generate().map_err(|e| anyhow!("{component} keypair: {e}"))?;
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .map_err(|e| anyhow!("{component} keypair: {e}"))?;
     let mut params = CertificateParams::default();
     let cn = format!("system:{}", component);
     params.distinguished_name.push(DnType::CommonName, &cn);
@@ -449,13 +454,13 @@ fn generate_leaf(
                 .extended_key_usages
                 .push(ExtendedKeyUsagePurpose::ClientAuth);
         }
-        if let Ok(ia5) = rcgen::Ia5String::try_from(advertise_host.to_string()) {
+        if let Ok(ia5) = rcgen::string::Ia5String::try_from(advertise_host.to_string()) {
             params.subject_alt_names.push(SanType::DnsName(ia5));
         }
         if let Ok(ip) = advertise_host.parse() {
             params.subject_alt_names.push(SanType::IpAddress(ip));
         }
-        if let Ok(localhost) = rcgen::Ia5String::try_from("localhost".to_string()) {
+        if let Ok(localhost) = rcgen::string::Ia5String::try_from("localhost".to_string()) {
             params.subject_alt_names.push(SanType::DnsName(localhost));
         }
     } else {
@@ -466,26 +471,18 @@ fn generate_leaf(
             .push(ExtendedKeyUsagePurpose::ClientAuth);
     }
     let cert = params
-        .signed_by(&key, ca_cert, ca_key)
+        .signed_by(&key, ca)
         .map_err(|e| anyhow!("{component} sign: {e}"))?;
     Ok((cert.pem(), key.serialize_pem()))
 }
 
 /// The authority of the cluster in `folder` with its key, to sign with.
 /// `certificate` is `pki/ca.crt`.
-pub fn signing_authority(
-    folder: &Path,
-    certificate: &str,
-) -> Result<(rcgen::Certificate, KeyPair)> {
+pub fn signing_authority(folder: &Path, certificate: &str) -> Result<Signer> {
     let file = folder.join("pki/ca.key");
     let key = fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
     let key = KeyPair::from_pem(&key).map_err(|e| anyhow!("parse {}: {e}", file.display()))?;
-    let params = CertificateParams::from_ca_cert_pem(certificate)
-        .map_err(|e| anyhow!("parse existing ca.crt: {e}"))?;
-    let certificate = params
-        .self_signed(&key)
-        .map_err(|e| anyhow!("re-derive existing CA: {e}"))?;
-    Ok((certificate, key))
+    Issuer::from_ca_cert_pem(certificate, key).map_err(|e| anyhow!("parse existing ca.crt: {e}"))
 }
 
 // ── The certificate of a node of the control plane ───────────────────────────
@@ -500,15 +497,11 @@ fn peer_files(folder: &Path) -> [PathBuf; 2] {
 /// Makes the certificate that node `number` of the control plane shows to the
 /// others, `pki/peer.crt`, with its key. It is for clients only, and says no
 /// more than which node this is. Returns both in PEM.
-fn make_peer_certificate(
-    folder: &Path,
-    ca_cert: &rcgen::Certificate,
-    ca_key: &KeyPair,
-    number: u64,
-) -> Result<String> {
-    let key = KeyPair::generate().map_err(|e| anyhow!("peer keypair: {e}"))?;
+fn make_peer_certificate(folder: &Path, ca: &Signer, number: u64) -> Result<String> {
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .map_err(|e| anyhow!("peer keypair: {e}"))?;
     let certificate = client_certificate(&peer_user(number), PEERS)
-        .signed_by(&key, ca_cert, ca_key)
+        .signed_by(&key, ca)
         .map_err(|e| anyhow!("peer sign: {e}"))?;
     let [certificate_file, key_file] = peer_files(folder);
     let (certificate, key) = (certificate.pem(), key.serialize_pem());
@@ -566,7 +559,7 @@ pub fn client_for_peers(
         return Ok(client);
     }
     let made = signing_authority(folder, &authority.pem)
-        .and_then(|(certificate, key)| make_peer_certificate(folder, &certificate, &key, number))
+        .and_then(|ca| make_peer_certificate(folder, &ca, number))
         .context("cannot make the certificate that this node shows to the others")?;
     let [file, _] = peer_files(folder);
     info!(file = %file.display(), number, "made the certificate of this node for the others");
@@ -800,14 +793,15 @@ async fn request_kubelet_certificate(
 ) -> Result<()> {
     // Generate kubelet keypair + a self-PEM CSR. The master signs against the
     // cluster CA and returns the leaf cert.
-    let kubelet_kp = KeyPair::generate().map_err(|e| anyhow!("kubelet keypair: {e}"))?;
+    let kubelet_kp = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .map_err(|e| anyhow!("kubelet keypair: {e}"))?;
     let mut csr_params = CertificateParams::default();
     let cn = format!("system:node:{}", node_name);
     csr_params.distinguished_name.push(DnType::CommonName, &cn);
     csr_params
         .distinguished_name
         .push(DnType::OrganizationName, "system:nodes");
-    if let Ok(ia5) = rcgen::Ia5String::try_from(node_name.to_string()) {
+    if let Ok(ia5) = rcgen::string::Ia5String::try_from(node_name.to_string()) {
         csr_params.subject_alt_names.push(SanType::DnsName(ia5));
     }
     let csr = csr_params

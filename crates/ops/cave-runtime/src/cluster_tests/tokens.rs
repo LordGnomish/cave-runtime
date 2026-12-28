@@ -18,7 +18,8 @@ const ROUTES: [&str; 2] = [
 /// A request for either of the two routes, which is right but for the token.
 fn request(token: &str) -> Value {
     let request = CertificateParams::default();
-    let request = request.serialize_request(&KeyPair::generate().unwrap());
+    let request =
+        request.serialize_request(&KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap());
     json!({
         "token": token, "node_name": "worker-1", "csr_pem": request.unwrap().pem().unwrap(),
         "usage": "kubelet-client",

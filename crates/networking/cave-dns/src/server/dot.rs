@@ -182,7 +182,7 @@ mod tests {
             path.to_str().unwrap().to_owned()
         };
         let certificate = file("dns.crt", made.cert.pem());
-        let key = file("dns.key", made.key_pair.serialize_pem());
+        let key = file("dns.key", made.signing_key.serialize_pem());
         let config = || load_tls_config(&certificate, &key).unwrap();
         let ca = made.cert.der();
         let hybrid = [kx_group::X25519MLKEM768, kx_group::X25519];

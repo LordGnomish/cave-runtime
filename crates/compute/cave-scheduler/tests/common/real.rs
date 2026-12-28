@@ -95,14 +95,14 @@ impl RealServer {
 
         // The certificate of the server and the key that signs the tokens of
         // service accounts, made for this run only.
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let cert = CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()])
             .unwrap()
             .self_signed(&key)
             .unwrap();
         std::fs::write(at("server.crt"), cert.pem()).unwrap();
         std::fs::write(at("server.key"), key.serialize_pem()).unwrap();
-        let signs = KeyPair::generate().unwrap();
+        let signs = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         std::fs::write(at("sa.key"), signs.serialize_pem()).unwrap();
         std::fs::write(at("sa.pub"), signs.public_key_pem()).unwrap();
         let token = uuid::Uuid::new_v4().to_string();
