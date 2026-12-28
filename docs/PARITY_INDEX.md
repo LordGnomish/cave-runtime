@@ -4,7 +4,7 @@ Written by `scripts/build-parity-index.py` from the `parity.manifest.toml` of
 the crates; a change here is lost. `docs/parity/parity-index.json` has the same
 and more.
 
-- Crates: 116, of which 27 follow no project (`infra_only`)
+- Crates: 117, of which 27 follow no project (`infra_only`)
 - `fill_ratio` of 0.95 or more: 83
 - `honest_ratio` of 0.95 or more: 12
 
@@ -96,6 +96,7 @@ A field without a value is `—`.
 | `cave-portal-api` | 0.0000 | 0.0000 | — | backstage/backstage | v1.50.4 | 61fbc82cb8db | 2026-05-12 |
 | `cave-portal-web` | 0.0000 | 0.0000 | — | backstage/backstage | v1.50.4 | 61fbc82cb8db | 2026-05-12 |
 | `cave-profiler` | 0.0000 | 0.0000 | — | grafana/pyroscope | v1.3.0 | 87ad94c08f8e | 2026-05-12 |
+| `cave-quorum` | — | — | — | — | — | — | — |
 | `cave-rdbms` | 1.0000 | 0.9130 | 1.0000 | postgres/postgres | 16.0 | c372fbbd8e91 | 2026-05-28 |
 | `cave-rdbms-operator` | 1.0000 | 1.0000 | — | cloudnative-pg/cloudnative-pg | 1.24.0 | 5fe5bb6b9292 | 2026-05-21 |
 | `cave-registry` | 0.0000 | 0.0000 | — | distribution/distribution | v3.1.1 | 9a8d98b67974 | 2026-05-12 |

@@ -48,8 +48,7 @@ use crate::metrics;
 use crate::raft_core::RaftCore;
 use crate::raft_driver::{self, RaftHandle};
 use crate::raft_transport::{
-    Peer, PeerRegistry, RaftListenerState, election_timer_loop, handle_members,
-    handle_raft_message, heartbeat_loop,
+    Peer, PeerRegistry, handle_members, handle_raft_message, heartbeat_loop,
 };
 use crate::{cluster, cluster_access, cluster_defaults, cluster_files, cluster_tls, listener};
 
@@ -146,17 +145,6 @@ impl ClusterRuntime {
             peers = manifest.peers.len(),
             "production-mode cluster runtime loaded"
         );
-        // Honest multi-node note: peer transport + heartbeat + member
-        // registry are wired (this commit), but log replication and
-        // safe leader election are still scope-cut.
-        if manifest.bootstrap_strategy != "single" || !manifest.peers.is_empty() {
-            info!(
-                bootstrap_strategy = %manifest.bootstrap_strategy,
-                peers = manifest.peers.len(),
-                "multi-node cluster declared — heartbeat transport will fan out, but \
-                 log replication is not yet applied (see raft_transport docs)."
-            );
-        }
         let local_id = manifest.local_node_id.unwrap_or(1);
         let local_url = format!("https://{}", manifest.advertise_address);
         let peer_registry = Arc::new(PeerRegistry::new(local_id, local_url));
@@ -176,9 +164,19 @@ impl ClusterRuntime {
             }
         }
         member_ids.sort();
+        let done = etcd_store.carried_out();
+        let (applied, now) = ((done.index, done.term), std::time::Instant::now());
         let raft_core =
-            RaftCore::load_or_init(local_id, member_ids, &dd, std::time::Instant::now())
-                .context("raft core init")?;
+            RaftCore::load(local_id, member_ids, &dd, applied, now).context("raft core init")?;
+        if raft_core.last_applied() != done.index {
+            warn!(
+                index = done.index,
+                term = done.term,
+                "etcd has changes up to this entry of another log of Raft than raft/state.bin; \
+                 those of the log that is there are carried out from its first entry on"
+            );
+            etcd_store.restore_carried_out(Default::default());
+        }
         let of_raft = (!manifest.peers.is_empty()).then_some(&raft_core.numbers);
         let numbers = metrics::cluster::Cluster::new(&dd, of_raft, peer_registry.clone());
         let raft = RaftHandle {
@@ -270,7 +268,8 @@ impl ClusterRuntime {
                     std::sync::Arc::new(crate::raft_apply::RaftCoreSource {
                         core: self.raft.core.clone(),
                     });
-                let (_apply_shutdown_tx, apply_shutdown_rx) = tokio::sync::watch::channel(false);
+                // Nobody ends the loop: it goes on as long as the process.
+                let (_, apply_shutdown_rx) = tokio::sync::watch::channel(false);
                 let notifier_for_loop = notifier.clone();
                 tokio::spawn(async move {
                     crate::raft_apply::run_apply_loop_with_notifier(
@@ -319,33 +318,18 @@ impl ClusterRuntime {
             }
         });
 
-        // Background: Raft heartbeat + election timer. Heartbeats run
-        // on every node that can show the others who it is (1s tick) — a
-        // single-node cluster just has no peers to send them to. The election
-        // timer is a no-op until peers exist.
+        // Background: heartbeats, on every node that can show the others who it
+        // is (1s tick) — a single-node cluster just has no peers to send them to.
         if let Some(client) = to_peers.clone() {
-            tokio::spawn(heartbeat_loop(self.peer_registry.clone(), client));
+            tokio::spawn(heartbeat_loop(self.raft.clone(), client));
         }
-        let registry_for_elect = self.peer_registry.clone();
-        tokio::spawn(async move {
-            // 2500ms election timeout: long enough that one missed
-            // heartbeat doesn't trigger a spurious term bump.
-            if let Err(e) = election_timer_loop(registry_for_elect, 2500).await {
-                warn!(error = %e, "raft election timer ended");
-            }
-        });
 
         // Raft consensus driver — ticks RaftCore every 50 ms, fans out
         // RequestVote / AppendEntries RPCs to peers, routes replies back.
         // Single-node clusters skip the driver entirely (no peers to talk
         // to); multi-node spawns it.
         if let (Some(client), false) = (to_peers, self.manifest.peers.is_empty()) {
-            let raft_handle = self.raft.clone();
-            tokio::spawn(async move {
-                if let Err(e) = raft_driver::run_driver(raft_handle, client).await {
-                    warn!(error = %e, "raft consensus driver ended");
-                }
-            });
+            tokio::spawn(raft_driver::run_driver(self.raft.clone(), client));
         }
 
         // Last, so that the logs above hear of everything that comes in.
@@ -413,7 +397,7 @@ impl ClusterRuntime {
             self.bootstrap_tokens.clone(),
             self.authority.pem.clone(),
             self.ca_key_pem.clone(),
-            self.peer_registry.clone(),
+            self.raft.clone(),
         );
         // What nodes say to each other about Raft waits for no disk.
         let (store, log) = (self.apiserver_store.clone(), self.apiserver_log.clone());
@@ -698,7 +682,7 @@ fn apiserver_router(
     bootstrap_tokens: Vec<String>,
     ca_cert_pem: String,
     ca_key_pem: String,
-    peer_registry: Arc<PeerRegistry>,
+    raft: RaftHandle,
 ) -> Router {
     let listener_state = ApiserverListenerState {
         resources: resources.clone(),
@@ -728,18 +712,14 @@ fn apiserver_router(
             "/api/v1/certificatesigningrequests/{name}",
             get(get_csr).with_state(listener_state),
         )
-        // ── multi-node Raft transport (heartbeat + member registry only) ──
+        // What the nodes know of each other. Raft itself is in `raft_driver`.
         .route(
             "/raft/message",
-            post(handle_raft_message).with_state(RaftListenerState {
-                registry: peer_registry.clone(),
-            }),
+            post(handle_raft_message).with_state(raft.clone()),
         )
         .route(
             "/api/v1/cluster/members",
-            get(handle_members).with_state(RaftListenerState {
-                registry: peer_registry,
-            }),
+            get(handle_members).with_state(raft),
         )
 }
 

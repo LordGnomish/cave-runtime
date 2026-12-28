@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright 2026 Cave Runtime contributors
+#
+# No dependencies: what is decided here is meant to be proved
+# (ADR-RUNTIME-RATTLE-001).
+
+[package]
+name = "cave-quorum"
+description = "What a node of a cluster with several control-plane nodes decides: the rules of Raft, without a clock, a file, a socket or a lock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+
+[dependencies]

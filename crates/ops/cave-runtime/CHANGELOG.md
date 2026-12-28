@@ -7,6 +7,29 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **A control plane with several nodes keeps what it has said**, also when a node
+  stops at any moment, when a disk takes nothing for a while, and when messages
+  come late. What you notice:
+  - The answer to a change of etcd is about that change. If another node has
+    begun to lead meanwhile and something else has its place, that is a 503 with
+    the address of the leader: send it there again.
+  - A node carries out every change once, also over a restart, so the nodes of a
+    new cluster have the same revisions. In one from before they stay different:
+    section 4.13 of `docs/runbook/04-kubernetes-infrastructure.md` says how to
+    make them equal.
+  - What was kept right before another node began to lead is on every node
+    without another change.
+  - A node that was away gets all that it lacks, whatever the size, in parts.
+  - A node whose disk was full goes on when there is room again.
+  - A node that cannot read its `raft/state.bin` does not start, and says so. The
+    same section has what to do.
+  - A node with nothing to do needs next to no time of the processor.
+  - `/api/v1/cluster/members` has the term of Raft, as `/api/v1/cluster/leader`.
+  - **Before an update make a copy of the data folder:** the snapshot of etcd says
+    how far it is in the log of Raft (form 4), and an older version does not read
+    that. A cluster of one node writes the same as before.
+- What a node of Raft decides is in the crate `cave-quorum`, with a simulation of
+  clusters in which everything goes wrong that can.
 - Which line of the table of the front door is about a request is decided in the
   crate `cave-rights`.
 - The ports of a cluster, 6443 and 2379, agree on keys with X25519 and ML-KEM-768

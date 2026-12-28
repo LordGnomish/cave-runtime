@@ -1109,11 +1109,22 @@ and fifty clients made about 1000 together, with a debug build.
 
 The leases of etcd are there as well, and the whole time of each begins anew.
 
+If the control plane has several nodes, every change of etcd comes from the log in
+`raft/state.bin`, and a node carries each of them out once: the files of etcd say
+how far they are in that log, and a start goes on behind it. So the nodes of a new
+cluster have the same revisions. In a cluster from before this version they have
+different ones, because every start carried all changes out again, and the first
+start of this version does so a last time. The values are the same on all nodes. If
+a client of etcd asks more than one of them, make the revisions equal: when nobody
+writes to etcd, stop all nodes, copy the folder `etcd/` of one over those of the
+others, remove `raft/state.bin` on every node, and start them all.
+
 | File | What is in it |
 |---|---|
-| `etcd/snapshot.bin` | every key and lease, and the users and roles of etcd; written at every start, every minute, at the end, and with every change of the users and roles |
+| `etcd/snapshot.bin` | every key and lease, and the users and roles of etcd; with several nodes, how far that is in the log of `raft/state.bin`; written at every start, every minute, at the end, and with every change of the users and roles |
 | `etcd/wal.log` | every change of a key. It grows, and nothing makes it shorter |
 | `apiserver/snapshot.json`, `apiserver/wal.log` | the same for the objects of the apiserver. If more than 4096 changes or 64 MiB wait at once, a snapshot is written instead, and this log lacks them |
+| `raft/state.bin` | only if the control plane has several nodes: what this node has promised to the others, and the log of the changes that they agree on. It grows, and nothing makes it shorter |
 | `*.kept-1`, `*.kept-2` … | a snapshot that a start has gone through the whole log over, if anything in it was different afterwards |
 | `*.cut-1`, `*.cut-2` … | what a start has cut off the end of a log because it was no whole record |
 
@@ -1136,6 +1147,38 @@ there. Users and roles are in the snapshot alone.
 If the log of etcd takes too much space, stop the server, make a copy of the
 folder, remove `etcd/wal.log` and start the server. If somebody empties the file
 while the server runs, the log goes on at its end and gets every key there is.
+
+### If `raft/state.bin` cannot be read
+
+A node of a control plane with several nodes tells the others for whom it votes
+and which changes it has on its disk. If it forgot that it could vote twice, and
+a change that somebody has got an answer for could be lost. So a file that cannot
+be read ends the start with a message that names it, and nothing is written over
+it. The others go on, as long as more than half of all nodes run.
+
+Do not remove the file, and do not put an older copy in its place: a node that has
+forgotten something would start either way. It gets the state of the node that
+leads:
+
+1. Ask each of the other nodes that run who leads:
+
+   ```bash
+   curl -s --cacert "$CAVE/pki/ca.crt" --cert "$CAVE/pki/admin.crt" \
+     --key "$CAVE/pki/admin.key" https://192.0.2.1:6443/api/v1/cluster/leader
+   ```
+
+   Go on when they are more than half of all nodes, and all of them say the same
+   `leader_id` and the same `current_term`.
+2. Copy `raft/state.bin` from the data folder of that leader over the one of this
+   node. The leader can go on meanwhile. The other files of this node stay.
+3. Start the node. The leader sends it what has come since.
+
+If more than half of the nodes have lost their file, nobody knows for sure which
+changes were kept, and the control plane begins a new log with the keys of one
+node. Stop all nodes. Choose the one whose `etcd/wal.log` was written last, copy
+its folder `etcd/` over those of the others, remove `raft/state.bin` on every
+node, and start them all. Each of them says then that etcd has changes from
+`another log of Raft`, and goes on with the new one.
 
 ### Before an update, and after it
 
@@ -1201,8 +1244,9 @@ with the copy from before the update. What has changed since is not in it.
 
 Without a copy the older version has the snapshot alone, because it can read
 nothing that this one has written into the log: it passes that over, or cuts it off
-and keeps it as `etcd/wal.log.cut-1`. Make a copy of the folder all the same, and
-then:
+and keeps it as `etcd/wal.log.cut-1`. If the control plane has several nodes, it
+cannot read the snapshot either, and there is no way back without the copy. For one
+node, make a copy of the folder all the same, and then:
 
 1. End everything that uses etcd, and revoke the leases (`etcdctl lease list`,
    `etcdctl lease revoke`). The keys of a lease go with it: locks, and the events
@@ -1266,6 +1310,7 @@ As the Kubernetes ecosystem matures—particularly with features like Karpenter,
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
+| 2.7 | 2026-12-28 | Platform Team | §4.13: with several nodes, what a start goes on with, and what to do if `raft/state.bin` cannot be read |
 | 2.6 | 2026-12-24 | Platform Team | §4.13: the apiserver answers when a change is on the disk |
 | 2.5 | 2026-12-23 | Platform Team | §4.13: a copy before an update, what the first start does, and which files it keeps |
 | 2.4 | 2026-12-23 | Platform Team | §4.13: before going back to an older version |

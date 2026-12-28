@@ -6,6 +6,7 @@
 //! every write creates a new revision, reads can target specific revisions.
 
 use crate::auth::AuthStore;
+use crate::cindex::ConsistentEntry;
 use crate::error::{EtcdError, EtcdResult};
 use crate::kv::{self, Change};
 use crate::models::*;
@@ -13,7 +14,7 @@ use crate::mvcc::{Keys, Mvcc};
 use crate::pb;
 use chrono::Utc;
 use dashmap::DashMap;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Instant;
@@ -189,6 +190,20 @@ impl Writer<'_> {
         self.store.write_lease_revoke(lease_id)
     }
 
+    /// With several nodes: this entry of the log of Raft is carried out, and what it
+    /// has changed is the last that this writer has done. It counts if everything in
+    /// front of it is carried out as well.
+    pub fn has_carried_out(&self, entry: ConsistentEntry) {
+        let revision = self.store.current_revision();
+        let mut carried_out = self.store.carried_out_lock();
+        if entry.index == carried_out.0.index + 1 {
+            carried_out.0 = entry;
+            if self.store.has_log.load(Ordering::SeqCst) {
+                carried_out.1.insert(revision, entry);
+            }
+        }
+    }
+
     /// The store, for what needs no writer.
     pub fn store(&self) -> &KvStore {
         self.store
@@ -209,6 +224,9 @@ pub struct KvStore {
     /// The leases that came or went since the log has asked, and how often that
     /// has happened.
     lease_changes: Mutex<(BTreeSet<i64>, u64)>,
+    /// See [`KvStore::carried_out`], and which one it was at every revision since
+    /// the log has asked.
+    carried_out: Mutex<(ConsistentEntry, BTreeMap<u64, ConsistentEntry>)>,
     /// Watch notification channel.
     watch_tx: broadcast::Sender<WatchEvent>,
     /// Per-watch filter configs: watch_id -> WatchConfig.
@@ -296,6 +314,7 @@ impl KvStore {
             has_log: AtomicBool::new(false),
             kept_auth: AtomicU64::new(0),
             lease_changes: Mutex::default(),
+            carried_out: Mutex::default(),
             watch_tx,
             watch_configs: DashMap::new(),
             watch_inboxes: DashMap::new(),
@@ -407,6 +426,32 @@ impl KvStore {
     pub fn state(&self) -> (u64, u64, u64) {
         let leases = self.lease_changes().1;
         (self.current_revision(), leases, self.auth_state())
+    }
+
+    fn carried_out_lock(
+        &self,
+    ) -> MutexGuard<'_, (ConsistentEntry, BTreeMap<u64, ConsistentEntry>)> {
+        let carried_out = self.carried_out.lock();
+        carried_out.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// With several nodes: everything up to this entry of the log of Raft is carried
+    /// out in this store. Its index is 0 if there is none.
+    pub fn carried_out(&self) -> ConsistentEntry {
+        self.carried_out_lock().0
+    }
+
+    /// The same for every revision since the last time, for whoever writes a log:
+    /// with the change of this revision everything up to the entry is carried out.
+    pub fn take_carried_out(&self) -> BTreeMap<u64, ConsistentEntry> {
+        std::mem::take(&mut self.carried_out_lock().1)
+    }
+
+    /// They could not be written, and are asked for again.
+    pub fn put_back_carried_out(&self, mut entries: BTreeMap<u64, ConsistentEntry>) {
+        let since = &mut self.carried_out_lock().1;
+        entries.append(since);
+        *since = entries;
     }
 
     /// The leases that came or went since the last time, with the TTL of those
@@ -2032,6 +2077,40 @@ mod tests {
             lease: None,
             prev_kv: false,
         })
+    }
+
+    /// Only what comes right behind the last one counts, and with a revision the last
+    /// one that has it. What a log could not write is there the next time.
+    #[test]
+    fn a_log_hears_which_entry_of_raft_every_revision_is_from() {
+        let store = KvStore::new();
+        store.has_a_log();
+        let entry = |index| ConsistentEntry { index, term: 3 };
+        let carry_out = |index, key: Option<&str>| {
+            let writer = store.writer();
+            if let Some(key) = key {
+                writer.put(&PutRequest {
+                    key: key.into(),
+                    value: "x".into(),
+                    lease: None,
+                    prev_kv: false,
+                });
+            }
+            writer.has_carried_out(entry(index));
+        };
+        carry_out(1, Some("a"));
+        let not_written = store.take_carried_out();
+        assert_eq!(not_written, [(2, entry(1))].into());
+        carry_out(2, None);
+        carry_out(3, Some("b"));
+        store.put_back_carried_out(not_written);
+        let all = [(2, entry(2)), (3, entry(3))];
+        assert_eq!(store.take_carried_out(), all.into());
+        for index in [2, 3, 5] {
+            carry_out(index, None);
+        }
+        assert_eq!(store.carried_out(), entry(3));
+        assert!(store.take_carried_out().is_empty());
     }
 
     fn get(store: &KvStore, key: &str) -> Vec<KeyValue> {

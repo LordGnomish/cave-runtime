@@ -2,9 +2,9 @@
 // Copyright 2026 Cave Runtime contributors
 //! Glue between [`RaftCore`] and the HTTP transport.
 //!
-//! The core ([`crate::raft_core::RaftCore`]) is a pure state machine: it
-//! consumes RPC args and produces RPC replies + outbound side-effects.
-//! This module:
+//! The core ([`crate::raft_core::RaftCore`]) consumes RPC args and produces
+//! RPC replies, with its state on the disk before each, and the messages for
+//! the other nodes. This module:
 //!
 //! * Owns the shared `Arc<Mutex<RaftCore>>`.
 //! * Mounts `POST /raft/rpc` (RequestVote + AppendEntries RPCs over JSON).
@@ -25,10 +25,9 @@ use crate::cluster_access::Peer;
 use crate::cluster_tls;
 use crate::raft_core::{
     AppendEntriesArgs, AppendEntriesReply, LogEntry, LogIndex, NodeId, OutboundCtx,
-    OutboundMessage, ProposeError, RaftCore, RequestVoteArgs, RequestVoteReply, Role, Term,
+    OutboundMessage, ProposeError, RaftCore, RequestVoteArgs, RequestVoteReply, Role, Term, form,
 };
 use crate::raft_transport::PeerRegistry;
-use anyhow::Result;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -37,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 /// Shared handle the host passes around. Cheap to clone.
 #[derive(Clone)]
@@ -49,15 +48,15 @@ pub struct RaftHandle {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RaftRpc {
-    RequestVote(RequestVoteArgs),
-    AppendEntries(AppendEntriesArgs),
+    RequestVote(#[serde(with = "form::RequestVote")] RequestVoteArgs),
+    AppendEntries(#[serde(with = "form::AppendEntries")] AppendEntriesArgs),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RaftRpcReply {
-    RequestVote(RequestVoteReply),
-    AppendEntries(AppendEntriesReply),
+    RequestVote(#[serde(with = "form::Vote")] RequestVoteReply),
+    AppendEntries(#[serde(with = "form::Appended")] AppendEntriesReply),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,13 +87,19 @@ pub struct ProposeResponse {
     pub current_term: Term,
 }
 
+/// The largest message of another node. A request to etcd has up to 1.5 MiB, and
+/// as JSON in JSON it can be more than twenty times as long.
+const LARGEST_RPC: usize = 48 * 1024 * 1024;
+
 /// Returns a router that mounts `/raft/rpc` + `/api/v1/cluster/leader` +
 /// `/api/v1/cluster/propose`. Use this when building the apiserver
 /// listener.
 pub fn router(handle: RaftHandle) -> Router {
+    use axum::extract::DefaultBodyLimit;
     use axum::routing::{get, post};
+    let rpc = post(handle_raft_rpc).layer(DefaultBodyLimit::max(LARGEST_RPC));
     Router::new()
-        .route("/raft/rpc", post(handle_raft_rpc))
+        .route("/raft/rpc", rpc)
         .route("/api/v1/cluster/leader", get(handle_leader_info))
         .route("/api/v1/cluster/propose", post(handle_propose))
         .with_state(handle)
@@ -111,7 +116,16 @@ async fn handle_raft_rpc(
     };
     peer.speaks_for(from).map_err(IntoResponse::into_response)?;
     let failed = |what, e: anyhow::Error| {
-        (StatusCode::INTERNAL_SERVER_ERROR, format!("{what}: {e}")).into_response()
+        let error = format!("{e:#}");
+        warn!(
+            error,
+            "the {what} for another node is not on the disk, so it gets none"
+        );
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("{what}: {error}"),
+        )
+            .into_response()
     };
     let now = Instant::now();
     let mut core = handle.core.lock().await;
@@ -155,7 +169,7 @@ async fn handle_raft_rpc(
             handle.registry.note_heartbeat(args.leader_id);
             let reply = core
                 .handle_append_entries(args, now)
-                .map_err(|e| failed("append", e))?;
+                .map_err(|e| failed("answer", e))?;
             Ok(Json(RaftRpcReply::AppendEntries(reply)))
         }
     }
@@ -206,24 +220,32 @@ async fn handle_propose(
 }
 
 /// Driver task: ticks the core, fans outbound RPCs to peers, routes
-/// replies back. Runs forever (until the process exits). The host
-/// spawns one per process.
+/// replies back. Runs forever (until the process exits), also when the disk
+/// does not take something. The host spawns one per process.
 ///
 /// `client` shows the certificate of this node and checks that the other side
 /// is the host in the address of the peer (`cluster_tls::client`).
-pub async fn run_driver(handle: RaftHandle, client: reqwest::Client) -> Result<()> {
+pub async fn run_driver(handle: RaftHandle, client: reqwest::Client) {
     let mut tick = tokio::time::interval(Duration::from_millis(50));
     tick.tick().await; // skip immediate first tick
     loop {
         tick.tick().await;
         let now = Instant::now();
-        let outbounds = {
-            let mut core = handle.core.lock().await;
-            core.tick(now).map_err(|e| anyhow::anyhow!("tick: {e}"))?
+        let mut core = handle.core.lock().await;
+        core.begin_term(now);
+        let outbounds = core.tick(now);
+        drop(core);
+        let outbounds = match outbounds {
+            Ok(outbounds) => outbounds,
+            Err(e) => {
+                let error = format!("{e:#}");
+                warn!(
+                    error,
+                    "this node does not stand for election: its vote is not on the disk"
+                );
+                continue;
+            }
         };
-        if outbounds.is_empty() {
-            continue;
-        }
         for (ob, ctx) in outbounds {
             let to = ob.to;
             let peer_url = match handle

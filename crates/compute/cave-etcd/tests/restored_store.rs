@@ -5,6 +5,7 @@
 //! last one, as in etcd (`server/storage/mvcc/kvstore.go`, `restore`).
 
 use cave_etcd::auth::Caller;
+use cave_etcd::cindex::ConsistentEntry;
 use cave_etcd::error::EtcdError;
 use cave_etcd::models::{
     AuthRoleAddRequest, AuthRoleDeleteRequest, DeleteRangeRequest, KeyValue, PutRequest,
@@ -142,6 +143,31 @@ fn a_snapshot_is_of_one_moment() {
             let (restored, header) = restore_into_store(&save_from_store(&store, 0)).unwrap();
             let keys = everything(&restored, None).unwrap().len() as u64;
             assert_eq!(keys + 1, header.revision);
+        }
+    });
+}
+
+/// The same at a node of several, where every change is from an entry of Raft.
+#[test]
+fn a_snapshot_says_which_entry_of_raft_its_revision_is_from() {
+    let store = KvStore::new();
+    let request = PutRequest {
+        key: "k".into(),
+        value: "x".into(),
+        lease: None,
+        prev_kv: false,
+    };
+    std::thread::scope(|scope| {
+        let changes = scope.spawn(|| {
+            for index in 1..=20_000 {
+                let writer = store.writer();
+                writer.put(&request);
+                writer.has_carried_out(ConsistentEntry { index, term: 1 });
+            }
+        });
+        while !changes.is_finished() {
+            let (restored, header) = restore_into_store(&save_from_store(&store, 0)).unwrap();
+            assert_eq!(restored.carried_out().index + 1, header.revision);
         }
     });
 }

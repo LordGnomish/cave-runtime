@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::cluster_runtime::persist_etcd_snapshot;
+use crate::raft_command::RaftCommand;
 use cave_etcd::models::PutRequest;
 use serde_json::json;
 use tokio::runtime::Runtime;
@@ -245,6 +246,147 @@ fn a_part_of_a_record_hides_nothing_that_comes_later() {
     for _ in 0..2 {
         (folder, _) = run(folder, async |etcd| {
             assert_eq!(etcd.values().await, expected);
+        });
+    }
+}
+
+// ── One node of several ──────────────────────────────────────────────────────
+
+/// Node 1 of three, whose leader is this test.
+struct Follows<'a> {
+    etcd: &'a Etcd,
+    leader: Client,
+}
+
+impl<'a> Follows<'a> {
+    fn of(etcd: &'a Etcd) -> Self {
+        let authority = etcd.running.authority();
+        let two = authority.certificate("system:cave-peer:2", &["system:cave-peers"], |_| {});
+        let leader = etcd.running.client(Some(&two));
+        Self { etcd, leader }
+    }
+
+    /// Entries behind the first `prev`, all of them kept, from a leader in `term`.
+    async fn gets(&self, term: u64, prev: u64, commands: &[RaftCommand]) {
+        let entry = |(index, command): (u64, &RaftCommand)| {
+            let command = command.encode().unwrap();
+            json!({ "term": 1, "index": index, "command": command })
+        };
+        let entries: Vec<Value> = (prev + 1..).zip(commands).map(entry).collect();
+        let body = json!({
+            "type": "AppendEntries", "term": term, "leader_id": 2, "prev_log_index": prev,
+            "prev_log_term": u64::from(prev > 0), "leader_commit": prev + entries.len() as u64,
+            "entries": entries,
+        });
+        let url = self.etcd.running.api("/raft/rpc");
+        let answer = send(&self.leader, Method::POST, &url, &body).await;
+        let (code, answer) = answer.unwrap();
+        assert_eq!((code, &answer["success"]), (200, &json!(true)), "{answer}");
+        // They are carried out a moment later, and on the disk after that.
+        let all = prev + commands.len() as u64;
+        let store = &self.etcd.running.runtime.etcd_store;
+        for _ in 0..400 {
+            if store.carried_out().index == all && store.is_kept() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the changes are not carried out");
+    }
+}
+
+fn put(key: &str, value: &str) -> RaftCommand {
+    RaftCommand::EtcdPut {
+        key: key.into(),
+        value: value.into(),
+        lease: None,
+    }
+}
+
+fn one_of_three() -> TempDir {
+    let folder = TempDir::new().unwrap();
+    let peers = "2:127.0.0.1:1,3:127.0.0.1:2";
+    init(
+        folder.path(),
+        CLUSTER,
+        "127.0.0.1:0",
+        "multi",
+        peers,
+        1,
+        false,
+    )
+    .unwrap();
+    folder
+}
+
+/// A node that starts again goes on behind the last change that it has carried
+/// out. No key has an older value again, nobody who watches hears of a change
+/// twice, and the revisions stay those of the other nodes.
+#[test]
+fn a_node_of_several_carries_a_change_out_once() {
+    let first = [
+        put("k", "1"),
+        put("gone", "x"),
+        put("k", "2"),
+        RaftCommand::EtcdDelete {
+            key: "gone".into(),
+            range_end: None,
+        },
+    ];
+    for with_a_snapshot in [false, true] {
+        // A node stands for election while it hears nobody, so each leader has a
+        // term far behind the one before.
+        let (folder, before) = run(one_of_three(), async |etcd| {
+            Follows::of(etcd).gets(1_000, 0, &first).await;
+            if with_a_snapshot {
+                etcd.snapshot().await;
+            }
+            etcd.everything().await
+        });
+        assert_eq!(before["header"]["revision"], 5);
+        let (folder, last) = run(folder, async |etcd| {
+            assert_eq!(etcd.everything().await, before);
+            let mut watch = etcd.running.runtime.etcd_store.subscribe();
+            Follows::of(etcd).gets(2_000, 4, &[put("k", "3")]).await;
+            let heard = watch.try_recv().unwrap();
+            assert_eq!((heard.kv.mod_revision, &heard.kv.value[..]), (6, &b"3"[..]));
+            assert!(watch.try_recv().is_err(), "a change is heard of twice");
+            assert_eq!(etcd.values().await, pairs(&[("k", "3")]));
+            etcd.everything().await
+        });
+        run(folder, async |etcd| {
+            assert_eq!(etcd.everything().await, last);
+        });
+    }
+}
+
+/// The nodes begin a new log with the etcd of one of them, as the runbook says
+/// for a control plane that has lost its state. Every change of that log is new.
+#[test]
+fn with_a_new_log_every_change_is_carried_out() {
+    let (folder, ()) = run(one_of_three(), async |etcd| {
+        let first = [put("a", "1"), put("b", "1"), put("c", "1")];
+        Follows::of(etcd).gets(1_000, 0, &first).await;
+    });
+    fs::remove_file(folder.path().join("raft/state.bin")).unwrap();
+    let mut folder = folder;
+    for (term, prev, changes, expected) in [
+        (
+            1_000,
+            0,
+            &[put("a", "2")][..],
+            [("a", "2"), ("b", "1"), ("c", "1")],
+        ),
+        (
+            2_000,
+            1,
+            &[put("b", "2"), put("c", "2")],
+            [("a", "2"), ("b", "2"), ("c", "2")],
+        ),
+    ] {
+        (folder, _) = run(folder, async |etcd| {
+            Follows::of(etcd).gets(term, prev, changes).await;
+            assert_eq!(etcd.values().await, pairs(&expected));
         });
     }
 }

@@ -152,8 +152,10 @@ not write them down.
 
 1. If there is [CaveNoLeader](#cavenoleader) or [CaveNodeGone](#cavenodegone),
    begin with it.
-2. If the log of the leader has `persistent save failed`, its disk does not take
-   `raft/state.bin`: see [CaveDiskAlmostFull](#cavediskalmostfull).
+2. If the log of the leader has `persistent save failed`, or the one of another
+   node `is not on the disk`, that disk does not take `raft/state.bin`: see
+   [CaveDiskAlmostFull](#cavediskalmostfull). The node goes on by itself when it
+   does.
 3. Else a node takes long to answer: see [CaveDiskSlow](#cavediskslow) on each
    of them. Whoever has got a timeout does not know whether the change comes
    later, and has to read before it writes again.

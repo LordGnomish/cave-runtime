@@ -34,6 +34,7 @@ cave-cloud-controller-manager = { path = "../../compute/cave-cloud-controller-ma
 cave-cri = { path = "../../compute/cave-cri" }
 cave-core = { path = "../../core/cave-core", features = ["tls"] }
 cave-kernel = { path = "../../core/cave-kernel" }
+cave-quorum = { path = "../../core/cave-quorum" }
 cave-auth = { path = "../../security/cave-auth" }
 cave-rights = { path = "../../core/cave-rights" }
 cave-upstream = { path = "../cave-upstream" }

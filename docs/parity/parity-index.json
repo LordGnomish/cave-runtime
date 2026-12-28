@@ -2330,6 +2330,20 @@
       "upstream_url": "https://github.com/grafana/pyroscope",
       "upstream_version": "v1.3.0"
     },
+    "cave-quorum": {
+      "cave_src_loc": null,
+      "crate_dir": "crates/core/cave-quorum",
+      "last_commit": "4572daae8a948fb49714c755cc9421bcc05dd1de",
+      "last_commit_at": "2026-12-28T23:26:08+00:00",
+      "manifest_filled": null,
+      "note": "added by disk-overlay; not in audit doc",
+      "parity_ratio": null,
+      "parity_ratio_source": "none",
+      "stubs": null,
+      "tier": "C",
+      "upstream": null,
+      "upstream_version": null
+    },
     "cave-rdbms": {
       "adr_justification": "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-PERSISTENCE-CONSOLIDATION-001, ADR-RUNTIME-STACK-001",
       "adr_justified_ratio": 1.0,
@@ -3208,7 +3222,7 @@
   "disk_overlay_at": "2026-05-27",
   "disk_overlay_stats": {
     "flipped": 100,
-    "injected": 18,
+    "injected": 19,
     "new_filled": 100,
     "phantoms": 0,
     "ratio_overrides": 92

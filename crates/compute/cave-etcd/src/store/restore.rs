@@ -8,6 +8,7 @@
 //! for a change.
 
 use super::KvStore;
+use crate::cindex::ConsistentEntry;
 use crate::models::{KeyValue, Lease};
 use crate::mvcc::Mvcc;
 use std::sync::PoisonError;
@@ -54,6 +55,11 @@ impl KvStore {
     /// Attaches a key to a lease, as it was after its last put.
     pub fn restore_attachment(&self, key: &[u8], lease: i64) {
         self.fill(|keys| keys.attach(key, Some(lease)));
+    }
+
+    /// The store has everything up to this entry of the log of Raft.
+    pub fn restore_carried_out(&self, entry: ConsistentEntry) {
+        self.carried_out_lock().0 = entry;
     }
 
     /// For the end: a key whose lease is not known has none.

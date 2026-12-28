@@ -21,9 +21,11 @@
 //! ## Idempotency contract
 //!
 //! Raft guarantees each committed index is delivered exactly once
-//! per node and in-order. The daemon does *not* re-deliver, but the
-//! state-machine adapters call sites with idempotent semantics
-//! anyway — an `ApiserverUpsert` is a last-writer-wins replace of the
+//! per node and in-order. That is so across a restart, too: the files of
+//! etcd say up to which entry their changes go (`etcd_files`), and the
+//! core goes on behind it. What was cut off with the end of a write is
+//! delivered again, so the state-machine adapters call sites with
+//! idempotent semantics anyway — an `ApiserverUpsert` is a last-writer-wins replace of the
 //! whole object, whatever version it names, `KvStore::put` bumps the
 //! revision regardless of prior value, and both deletes are no-ops on a
 //! missing key. That way a manual snapshot-then-replay path can
@@ -47,6 +49,7 @@ use crate::raft_core::{LogEntry, LogIndex, ProposeError, Role};
 use cave_apiserver::error::ApiError;
 use cave_apiserver::resources::Resource;
 use cave_apiserver::store::{ResourceStore, WatchEventType};
+use cave_etcd::cindex::ConsistentEntry;
 use cave_etcd::models::{DeleteRangeRequest, PutRequest};
 use cave_etcd::store::KvStore;
 use std::sync::Arc;
@@ -67,9 +70,9 @@ pub struct ApplyTargets {
 /// `Sender` and write-path callers clone a `Receiver`.
 ///
 /// The watch is initialised at 0 because no entry has applied yet at
-/// startup. `propose_and_wait` treats `*recv.borrow() >= assigned_index`
-/// as "applied" so the comparison is monotonic regardless of which
-/// term the leader was in when it proposed.
+/// startup. `propose_and_wait` waits for `*recv.borrow() >= assigned_index`,
+/// which says that something was applied at that index, and then looks
+/// whether it was its own entry.
 #[derive(Debug, Clone)]
 pub struct ApplyNotifier {
     tx: Arc<tokio::sync::watch::Sender<LogIndex>>,
@@ -192,7 +195,14 @@ pub fn apply_one_notify(
 
 /// Apply one log entry to the local state machine. Public so unit
 /// tests can drive it without spinning up a daemon.
+///
+/// The store of etcd notes with the change how far it is in the log of
+/// Raft, and its files keep both, so a start goes on behind that entry.
+/// One that this version cannot read does not count as carried out, because
+/// a later version may know what to do with it.
 pub fn apply_one(entry: &LogEntry, t: &ApplyTargets, m: &ApplyMetrics) -> Result<(), ApplyError> {
+    let (index, term) = (entry.index, entry.term);
+    let done = ConsistentEntry { index, term };
     let cmd = RaftCommand::decode(&entry.command)?;
     debug!(index = entry.index, summary = %cmd.summary(), "applying");
     match cmd {
@@ -203,7 +213,9 @@ pub fn apply_one(entry: &LogEntry, t: &ApplyTargets, m: &ApplyMetrics) -> Result
                 lease,
                 prev_kv: false,
             };
-            let _ = t.kv.put(&req);
+            let writer = t.kv.writer();
+            let _ = writer.put(&req);
+            writer.has_carried_out(done);
             m.etcd_puts.fetch_add(1, Ordering::Relaxed);
         }
         RaftCommand::EtcdDelete { key, range_end } => {
@@ -212,9 +224,14 @@ pub fn apply_one(entry: &LogEntry, t: &ApplyTargets, m: &ApplyMetrics) -> Result
                 range_end,
                 prev_kv: false,
             };
-            let _ = t.kv.delete_range(&req);
+            let writer = t.kv.writer();
+            let _ = writer.delete_range(&req);
+            writer.has_carried_out(done);
             m.etcd_deletes.fetch_add(1, Ordering::Relaxed);
         }
+        // The apiserver has files of its own, which say nothing about Raft. So nobody
+        // knows after a start whether an object was carried out, and these entries
+        // are carried out again, with everything behind them.
         RaftCommand::ApiserverUpsert { resource } => {
             // serde_json::Value → typed Resource via the `#[serde(tag = "kind")]`
             // enum. A malformed payload is logged but never crashes the daemon.
@@ -235,6 +252,7 @@ pub fn apply_one(entry: &LogEntry, t: &ApplyTargets, m: &ApplyMetrics) -> Result
             m.apiserver_deletes.fetch_add(1, Ordering::Relaxed);
         }
         RaftCommand::NoOp => {
+            t.kv.writer().has_carried_out(done);
             m.noops.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -461,6 +479,11 @@ impl From<ProposeError> for WriteError {
 /// this via the `Writer::Raft` path so the response only goes out
 /// after the entry has been replicated and applied.
 ///
+/// If this node loses the lead meanwhile, another leader can put
+/// something else at the index of the entry. When that is applied,
+/// nothing of `cmd` ever will be, and the answer is that this node
+/// does not lead.
+///
 /// Timeout is wall-clock — the watch channel may not fire during a
 /// network partition, and we don't want to leave the client
 /// open-ended. 5 s is the upstream etcd default for `--write-timeout`.
@@ -472,11 +495,11 @@ pub async fn propose_and_wait(
 ) -> Result<LogIndex, WriteError> {
     let bytes = cmd.encode()?;
     let mut rx = notifier.subscribe();
-    let (assigned_index, proposal) = {
+    let (assigned_index, term, proposal) = {
         let mut guard = core.lock().await;
         let begun = std::time::Instant::now();
         match guard.propose(bytes) {
-            Ok(idx) => (idx, guard.numbers.proposed(begun)),
+            Ok(idx) => (idx, guard.current_term(), guard.numbers.proposed(begun)),
             Err(ProposeError::NotLeader(role, _leader_id)) => {
                 // The leader says so, too, if it cannot write its log.
                 if role == Role::Leader {
@@ -490,23 +513,14 @@ pub async fn propose_and_wait(
         }
     };
     // Wait until the apply daemon reports `last_applied_index >= assigned_index`.
-    // Cheap-fast path: maybe the daemon already ran by the time we
-    // got here (single-node, or a very fast leader).
-    if *rx.borrow() >= assigned_index {
-        proposal.is_applied();
-        return Ok(assigned_index);
-    }
+    // Maybe it already ran by the time we got here.
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
-    loop {
+    while *rx.borrow_and_update() < assigned_index {
         tokio::select! {
             r = rx.changed() => {
                 if r.is_err() {
                     return Err(WriteError::Internal("apply notifier closed".into()));
-                }
-                if *rx.borrow() >= assigned_index {
-                    proposal.is_applied();
-                    return Ok(assigned_index);
                 }
             }
             _ = &mut deadline => {
@@ -514,11 +528,18 @@ pub async fn propose_and_wait(
             }
         }
     }
+    // An entry is known by its index and its term together.
+    if !core.lock().await.persistent.has(assigned_index, term) {
+        return Err(WriteError::NotLeader { leader_url: None });
+    }
+    proposal.is_applied();
+    Ok(assigned_index)
 }
 
 /// Long-running apply task. Polls `source` every `interval` and
 /// applies whatever it returns. Returns when the cancellation token
-/// is fired; on Drop the spawn'd handle aborts.
+/// is fired, and never if its sender is dropped; on Drop the spawn'd
+/// handle aborts.
 ///
 /// The default cadence (50 ms) is the same the upstream etcd applier
 /// uses for committed-entry flushing under default config. Operators
@@ -561,7 +582,9 @@ pub async fn run_apply_loop_with_notifier(
                     apply_batch_notify(batch, &targets, &metrics, notifier.as_ref());
                 }
             }
-            _ = shutdown.changed() => {
+            // If the sender is gone nobody ends the loop any more, and the next
+            // turn is all there is to wait for.
+            Ok(()) = shutdown.changed() => {
                 if *shutdown.borrow() {
                     info!(
                         applied = metrics.applied_total.load(Ordering::Relaxed),
@@ -577,7 +600,7 @@ pub async fn run_apply_loop_with_notifier(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::raft_core::{LogEntry, Term};
+    use crate::raft_core::{AppendEntriesArgs, LogEntry, RaftCore, Term};
 
     fn mk_entry(index: u64, term: Term, cmd: &RaftCommand) -> LogEntry {
         LogEntry {
@@ -948,6 +971,52 @@ mod tests {
         assert_eq!(snap.noops, 1);
     }
 
+    /// A start goes on behind the last entry that counts. A later version may know
+    /// what to do with a command that this one cannot read, and nothing says of an
+    /// object of the apiserver that it was carried out. So nothing counts from the
+    /// first of them on.
+    #[test]
+    fn what_is_in_front_of_an_object_or_an_unknown_command_counts_as_carried_out() {
+        let put = |key: &str| RaftCommand::EtcdPut {
+            key: key.into(),
+            value: "x".into(),
+            lease: None,
+        };
+        let delete = RaftCommand::EtcdDelete {
+            key: "k".into(),
+            range_end: None,
+        };
+        let object = RaftCommand::ApiserverDelete {
+            kind: "ConfigMap".into(),
+            namespace: "default".into(),
+            name: "c".into(),
+        };
+        let unknown = br#"{"type":"OfALaterVersion"}"#.to_vec();
+        for another in [object.encode().unwrap(), unknown] {
+            let (t, m) = targets();
+            let commands = [put("k"), delete.clone(), RaftCommand::NoOp];
+            let commands = commands.map(|command| command.encode().unwrap());
+            let commands = commands
+                .into_iter()
+                .chain([another, put("l").encode().unwrap()]);
+            let counts = (1..).zip(commands).map(|(index, command)| {
+                let term = 4;
+                let _ = apply_one(
+                    &LogEntry {
+                        term,
+                        index,
+                        command,
+                    },
+                    &t,
+                    &m,
+                );
+                t.kv.carried_out().index
+            });
+            assert_eq!(counts.collect::<Vec<_>>(), [1, 2, 3, 3, 3]);
+            assert_eq!(t.kv.carried_out().term, 4);
+        }
+    }
+
     // ── End-to-end via the apply loop ─────────────────────────────────────
 
     /// Test source backed by a Mutex<VecDeque> so we can feed batches
@@ -959,6 +1028,35 @@ mod tests {
     impl CommittedEntrySource for VecSource {
         async fn drain(&self) -> Vec<LogEntry> {
             self.inner.lock().await.pop_front().unwrap_or_default()
+        }
+    }
+
+    /// Nobody can end the loop of a cluster that runs. It waits for its next turn
+    /// all the same, and takes no time of the processor until then.
+    #[tokio::test(start_paused = true)]
+    async fn a_loop_that_nobody_can_end_waits_for_its_next_turn() {
+        use std::task::{Context, Wake, Waker};
+        struct Woken(AtomicU64);
+        impl Wake for Woken {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let (t, m) = targets();
+        let source = Arc::new(VecSource {
+            inner: Default::default(),
+        });
+        let (nobody, shutdown) = tokio::sync::watch::channel(false);
+        drop(nobody);
+        let interval = Duration::from_millis(50);
+        let mut turns = std::pin::pin!(run_apply_loop(source, t, m, shutdown, interval));
+        let woken = Arc::new(Woken(AtomicU64::new(0)));
+        let waker = Waker::from(woken.clone());
+        let mut context = Context::from_waker(&waker);
+        for turn in 0..3 {
+            assert!(turns.as_mut().poll(&mut context).is_pending());
+            assert_eq!(woken.0.load(Ordering::Relaxed), turn);
+            tokio::time::advance(interval).await;
         }
     }
 
@@ -1071,6 +1169,66 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(got, Ok(5));
+    }
+
+    /// A leader takes a change and then hears of another leader, which goes on in
+    /// `term` with `entries`. Whoever waits for the change is told what became of it.
+    async fn after_another_leader(term: Term, entries: Vec<LogEntry>) -> Result<u64, WriteError> {
+        let folder = tempfile::TempDir::new().unwrap();
+        let now = std::time::Instant::now();
+        let mut core = RaftCore::new_for_test(1, vec![1, 2, 3], folder.path(), now);
+        core.become_leader_for_test(now);
+        assert_eq!(core.current_term(), 1);
+        let core = Arc::new(Mutex::new(core));
+        let notifier = ApplyNotifier::new();
+        let waits = {
+            let (core, notifier) = (core.clone(), notifier.clone());
+            let long = Duration::from_secs(20);
+            tokio::spawn(async move { propose_and_wait(&core, &notifier, put("a"), long).await })
+        };
+        while core.lock().await.log_len() == 0 {
+            tokio::task::yield_now().await;
+        }
+        let append = AppendEntriesArgs {
+            term,
+            leader_id: 2,
+            prev_log_index: 0,
+            prev_log_term: 0,
+            leader_commit: entries.len() as u64,
+            entries,
+        };
+        let reply = core.lock().await.handle_append_entries(append, now);
+        assert!(reply.unwrap().success);
+        let (t, m) = targets();
+        let kept = core.lock().await.take_committed_entries();
+        apply_batch_notify(kept, &t, &m, Some(&notifier));
+        waits.await.unwrap()
+    }
+
+    fn put(value: &str) -> RaftCommand {
+        RaftCommand::EtcdPut {
+            key: "/k".into(),
+            value: value.into(),
+            lease: None,
+        }
+    }
+
+    /// The place of a change says nothing: something else can stand there.
+    #[tokio::test]
+    async fn a_change_that_was_replaced_is_not_told_as_kept() {
+        let others = vec![mk_entry(1, 2, &put("b")), mk_entry(2, 2, &put("c"))];
+        let told = after_another_leader(2, others).await;
+        assert!(
+            matches!(told, Err(WriteError::NotLeader { .. })),
+            "{told:?}"
+        );
+    }
+
+    /// It is kept as well when another leader has finished it.
+    #[tokio::test]
+    async fn a_change_that_another_leader_has_kept_is_told_as_kept() {
+        let same = vec![mk_entry(1, 1, &put("a")), mk_entry(2, 2, &put("c"))];
+        assert_eq!(after_another_leader(2, same).await.unwrap(), 1);
     }
 
     #[tokio::test(flavor = "current_thread")]

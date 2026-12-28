@@ -187,16 +187,6 @@ async fn a_node_speaks_for_itself() {
         (&messages, heartbeat(3, 5)),
         (&messages, add_member(3)),
         (&messages, add_member(1)),
-        (
-            &messages,
-            json!({"type": "RequestVote", "from": 3, "term": 5, "last_log_index": 0,
-                "last_log_term": 0}),
-        ),
-        (
-            &messages,
-            json!({"type": "AppendEntries", "from": 3, "term": 5, "prev_log_index": 0,
-                "prev_log_term": 0, "entries": [], "leader_commit": 0}),
-        ),
     ];
     for (url, body) in &of_another {
         let refused = send(&two, Method::POST, url, body).await;
@@ -207,10 +197,15 @@ async fn a_node_speaks_for_itself() {
             "{message}"
         );
     }
+    // Those of Raft have one way, and this is not it.
+    for body in [vote(2, 5), append(2, 5)] {
+        let (code, answer) = send(&two, Method::POST, &messages, &body).await.unwrap();
+        assert_eq!(code, 422, "{body}");
+        assert!(answer.to_string().contains("unknown variant"), "{answer}");
+    }
     // None of it has been heard.
     let registry = &cluster.runtime.peer_registry;
     assert_eq!(registry.known_peer_ids(), [1]);
-    assert_eq!(registry.current_term(), 0);
     {
         let core = cluster.runtime.raft.core.lock().await;
         assert_eq!(
@@ -224,6 +219,7 @@ async fn a_node_speaks_for_itself() {
         (&messages, add_member(2)),
         (&rpc, vote(2, 5)),
         (&rpc, append(2, 6)),
+        (&messages, heartbeat(2, 7)),
     ] {
         assert_eq!(
             code(send(&two, Method::POST, url, &body).await),
@@ -232,8 +228,30 @@ async fn a_node_speaks_for_itself() {
         );
     }
     assert_eq!(registry.known_peer_ids(), [1, 9]);
-    let core = cluster.runtime.raft.core.lock().await;
-    assert_eq!((core.current_term(), core.leader()), (6, Some(2)));
+    // There is one term, that of Raft, and the list of the nodes has it.
+    {
+        let core = cluster.runtime.raft.core.lock().await;
+        assert_eq!((core.current_term(), core.leader()), (6, Some(2)));
+    }
+    let members = cluster.api("/api/v1/cluster/members");
+    let (_, members) = get(&cluster.administrator(), &members).await.unwrap();
+    assert_eq!(members["current_term"], 6);
+}
+
+/// The largest change that etcd takes, from a leader.
+#[tokio::test]
+async fn a_node_takes_a_change_of_any_size() {
+    let cluster = Running::new().await;
+    let authority = cluster.authority();
+    let two = authority.certificate("system:cave-peer:2", &["system:cave-peers"], |_| {});
+    let two = cluster.client(Some(&two));
+    let mut body = append(2, 1);
+    let command = vec![b'x'; 1536 * 1024];
+    body["entries"] = json!([{ "term": 1, "index": 1, "command": command }]);
+    let rpc = cluster.api("/raft/rpc");
+    let (code, answer) = send(&two, Method::POST, &rpc, &body).await.unwrap();
+    assert_eq!((code, &answer["success"]), (200, &json!(true)), "{answer}");
+    assert_eq!(cluster.runtime.raft.core.lock().await.log_len(), 1);
 }
 
 /// Neither the administrator nor a node of another kind is one of them.
@@ -279,6 +297,36 @@ async fn only_a_node_of_the_control_plane_speaks_there() {
     }
     let core = cluster.runtime.raft.core.lock().await;
     assert_eq!(core.current_term(), 0);
+}
+
+/// What one node of several has promised to the others is not forgotten: without
+/// it there is no start.
+#[tokio::test]
+async fn a_node_that_cannot_read_what_it_has_promised_does_not_start() {
+    let folder = TempDir::new().unwrap();
+    let peers = "2:127.0.0.1:1,3:127.0.0.1:2";
+    init(
+        folder.path(),
+        CLUSTER,
+        "127.0.0.1:0",
+        "multi",
+        peers,
+        1,
+        false,
+    )
+    .unwrap();
+    let state = folder.path().join("raft/state.bin");
+    fs::create_dir(folder.path().join("raft")).unwrap();
+    fs::write(&state, "{").unwrap();
+    let Err(error) = ClusterRuntime::load(Some(folder.path())).await else {
+        panic!("it starts");
+    };
+    let error = format!("{error:#}");
+    assert!(error.contains(state.to_str().unwrap()), "{error}");
+    assert_eq!(fs::read_to_string(&state).unwrap(), "{");
+    // Without the file it is a new node.
+    fs::remove_file(&state).unwrap();
+    assert!(ClusterRuntime::load(Some(folder.path())).await.is_ok());
 }
 
 /// Three nodes that know each other by their certificates choose a leader, and

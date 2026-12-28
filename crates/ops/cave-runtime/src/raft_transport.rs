@@ -1,54 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! Multi-node Raft **transport scaffolding** — honest scope.
+//! What the nodes of a control plane know of each other.
 //!
-//! What this module DOES:
+//! * [`PeerRegistry`] has the number and the address of every node, and when this one
+//!   has heard it last. It begins with those in `cluster.json`.
+//! * Every second a node tells the others that it is there ([`heartbeat_loop`]).
+//! * `POST /raft/message` takes that, and that there is a new node. The number in a
+//!   message is the one in the certificate of the node that sends it
+//!   ([`Peer`](crate::cluster_access::Peer)).
+//! * `GET /api/v1/cluster/members` is for operators: whom this node knows.
 //!
-//! * Defines the on-the-wire envelope for peer-to-peer Raft messages
-//!   (`Heartbeat`, `AppendEntries`, `RequestVote`, `MemberAdd`).
-//! * Maintains a per-node `PeerRegistry` of `(node_id, advertise_url)`
-//!   pairs, seeded from `cluster.json::peers` on bootstrap and grown
-//!   dynamically by `cluster join`.
-//! * Spawns a 1-second heartbeat task that POSTs `Heartbeat` to every
-//!   known peer over the cluster's CA-pinned TLS.
-//! * Exposes `POST /raft/message` on the apiserver listener — peers
-//!   send `Heartbeat`s here; received heartbeats bump the local
-//!   `last_seen` map. The number in a message is the one in the certificate
-//!   of the node that sends it ([`Peer`](crate::cluster_access::Peer)).
-//! * Exposes `GET /api/v1/cluster/members` for operators to see who
-//!   the local node knows about.
-//! * Tracks a "term" counter that increments on the local node's
-//!   election-timeout tick (random 1-3s) — used as the leader-rotation
-//!   seed.
-//!
-//! What this module DOES NOT do (deferred; documented honestly):
-//!
-//! * Real **log replication** — `AppendEntries` payloads are framed
-//!   on the wire but the consumer is a no-op. Cluster writes still
-//!   land only on the local node's stores.
-//! * **Safe leader election** with the pre-vote round and log-up-to-date
-//!   check required by the Raft paper. The term tick is a stand-in.
-//! * **Snapshot install RPC** for catching up slow followers.
-//! * **Joint-consensus** safe reconfiguration. Member adds are
-//!   appended to the registry but not committed through the (absent)
-//!   log.
-//! * **Linearizable read index** / leader leases.
-//!
-//! In other words: heartbeat + peer registry + members API are real
-//! and verifiable end-to-end. Anything that depends on a consistent
-//! cluster state across nodes is still single-node MVP. The wire
-//! contract is intentionally chosen so the missing pieces can land
-//! without breaking the existing wire format.
+//! Who leads and what counts as kept is decided elsewhere ([`crate::raft_core`],
+//! [`crate::raft_driver`]), and the term here is the one from there. A node that a
+//! message has added is heard and shown, and nothing more: the nodes that vote are
+//! those in `cluster.json`.
 
 use crate::cluster_access;
-use anyhow::Result;
+use crate::raft_driver::RaftHandle;
 use axum::Json;
 use axum::extract::State;
 use cave_apiserver::access::Refusal;
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{debug, info, warn};
 
@@ -63,30 +36,15 @@ pub struct Peer {
     pub url: String,
 }
 
-/// The four wire messages we frame today. `AppendEntries` and
-/// `RequestVote` are wire-level only — the receiver acks them but
-/// does not apply log entries / cast safety-checked votes.
+/// The messages beside those of Raft, which are in [`crate::raft_driver`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RaftMessage {
+    /// The term is for whoever reads it: a node takes a new one from Raft alone.
     Heartbeat {
         from: NodeId,
         term: u64,
         sent_at_unix_ms: i64,
-    },
-    AppendEntries {
-        from: NodeId,
-        term: u64,
-        prev_log_index: u64,
-        prev_log_term: u64,
-        entries: Vec<LogEntry>,
-        leader_commit: u64,
-    },
-    RequestVote {
-        from: NodeId,
-        term: u64,
-        last_log_index: u64,
-        last_log_term: u64,
     },
     MemberAdd {
         from: NodeId,
@@ -98,23 +56,9 @@ impl RaftMessage {
     /// The node that the message says it is from.
     fn from(&self) -> NodeId {
         match self {
-            Self::Heartbeat { from, .. }
-            | Self::AppendEntries { from, .. }
-            | Self::RequestVote { from, .. }
-            | Self::MemberAdd { from, .. } => *from,
+            Self::Heartbeat { from, .. } | Self::MemberAdd { from, .. } => *from,
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LogEntry {
-    pub index: u64,
-    pub term: u64,
-    /// Opaque application payload (etcd Put/Delete framing, apiserver
-    /// resource mutation, etc.). We intentionally do not constrain
-    /// this so the log-replication wire format can stay stable while
-    /// the application surface evolves.
-    pub payload: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,7 +75,6 @@ pub struct RaftAck {
 pub struct PeerRegistry {
     pub local_id: NodeId,
     pub local_url: String,
-    pub current_term: AtomicU64,
     /// `node_id → (Peer, last_seen_unix_ms)`. `last_seen_unix_ms = 0` means
     /// "never heard from since registry creation".
     inner: DashMap<NodeId, (Peer, i64)>,
@@ -142,7 +85,6 @@ impl PeerRegistry {
         let me = Self {
             local_id,
             local_url: local_url.clone(),
-            current_term: AtomicU64::new(0),
             inner: DashMap::new(),
         };
         // Local node always present.
@@ -184,6 +126,7 @@ impl PeerRegistry {
         out
     }
 
+    #[cfg(test)]
     pub fn known_peer_ids(&self) -> Vec<NodeId> {
         let mut ids: Vec<_> = self.inner.iter().map(|kv| *kv.key()).collect();
         ids.sort();
@@ -195,14 +138,6 @@ impl PeerRegistry {
     /// the node yet (partition / cold start).
     pub fn url_for(&self, node_id: NodeId) -> Option<String> {
         self.inner.get(&node_id).map(|kv| kv.value().0.url.clone())
-    }
-
-    pub fn current_term(&self) -> u64 {
-        self.current_term.load(Ordering::Relaxed)
-    }
-
-    pub fn bump_term(&self) -> u64 {
-        self.current_term.fetch_add(1, Ordering::SeqCst) + 1
     }
 }
 
@@ -223,106 +158,37 @@ fn now_unix_ms() -> i64 {
 
 // ── Wire handlers ──────────────────────────────────────────────────────────
 
-#[derive(Clone)]
-pub struct RaftListenerState {
-    pub registry: Arc<PeerRegistry>,
-}
-
 pub async fn handle_raft_message(
     peer: cluster_access::Peer,
-    State(state): State<RaftListenerState>,
+    State(raft): State<RaftHandle>,
     Json(msg): Json<RaftMessage>,
 ) -> Result<Json<RaftAck>, Refusal> {
     peer.speaks_for(msg.from())?;
-    let term = state.registry.current_term();
-    match msg {
-        RaftMessage::Heartbeat {
-            from,
-            term: peer_term,
-            ..
-        } => {
-            state.registry.note_heartbeat(from);
-            // Adopt a higher term observed from a peer (Raft Figure 2).
-            if peer_term > term {
-                state
-                    .registry
-                    .current_term
-                    .store(peer_term, Ordering::SeqCst);
-            }
-            Ok(Json(RaftAck {
-                from: state.registry.local_id,
-                term: state.registry.current_term(),
-                success: true,
-                reason: "heartbeat acked".into(),
-            }))
-        }
-        RaftMessage::AppendEntries {
-            from,
-            term: peer_term,
-            entries,
-            ..
-        } => {
-            state.registry.note_heartbeat(from);
-            if peer_term > term {
-                state
-                    .registry
-                    .current_term
-                    .store(peer_term, Ordering::SeqCst);
-            }
-            // Honest: we accept the frame on the wire but do NOT apply the
-            // entries to any state machine — log replication is the next
-            // deliverable.
-            debug!(
-                from,
-                entries = entries.len(),
-                "AppendEntries received (no-op)"
-            );
-            Ok(Json(RaftAck {
-                from: state.registry.local_id,
-                term: state.registry.current_term(),
-                success: true,
-                reason: "AppendEntries framed but not applied (scaffolding)".into(),
-            }))
-        }
-        RaftMessage::RequestVote {
-            from,
-            term: peer_term,
-            ..
-        } => {
-            if peer_term > term {
-                state
-                    .registry
-                    .current_term
-                    .store(peer_term, Ordering::SeqCst);
-            }
-            // Honest: no log-up-to-date check, no persistent voted_for —
-            // we acknowledge but don't grant.
-            Ok(Json(RaftAck {
-                from: state.registry.local_id,
-                term: state.registry.current_term(),
-                success: false,
-                reason: "vote not granted (election safety not implemented)".into(),
-            }))
+    let reason = match msg {
+        RaftMessage::Heartbeat { from, .. } => {
+            raft.registry.note_heartbeat(from);
+            "heartbeat acked"
         }
         RaftMessage::MemberAdd { from, new_peer } => {
-            state.registry.add_peer(new_peer.clone());
             info!(from, peer = ?new_peer, "peer added to registry");
-            Ok(Json(RaftAck {
-                from: state.registry.local_id,
-                term: state.registry.current_term(),
-                success: true,
-                reason: "peer registered".into(),
-            }))
+            raft.registry.add_peer(new_peer);
+            "peer registered"
         }
-    }
+    };
+    Ok(Json(RaftAck {
+        from: raft.registry.local_id,
+        term: raft.core.lock().await.current_term(),
+        success: true,
+        reason: reason.into(),
+    }))
 }
 
-pub async fn handle_members(State(state): State<RaftListenerState>) -> Json<MembersListResponse> {
+pub async fn handle_members(State(raft): State<RaftHandle>) -> Json<MembersListResponse> {
     Json(MembersListResponse {
         cluster_id: 0,
-        local_id: state.registry.local_id,
-        current_term: state.registry.current_term(),
-        members: state.registry.snapshot(),
+        local_id: raft.registry.local_id,
+        current_term: raft.core.lock().await.current_term(),
+        members: raft.registry.snapshot(),
     })
 }
 
@@ -336,21 +202,20 @@ pub struct MembersListResponse {
 
 // ── Heartbeat driver ──────────────────────────────────────────────────────
 
-/// Spawn the heartbeat tick: every 1s, fan out a `Heartbeat` to every
-/// known peer except the local node. Errors are logged and discarded —
-/// missing a heartbeat is non-fatal at this scaffolding stage.
+/// Every second a `Heartbeat` to every known peer except the local node. If one
+/// is not there the next one follows, so a failure is only logged.
 ///
 /// `client` shows the certificate of this node and checks that the other side
 /// is the host in the address of the peer (`cluster_tls::client`).
-pub async fn heartbeat_loop(registry: Arc<PeerRegistry>, client: reqwest::Client) {
+pub async fn heartbeat_loop(raft: RaftHandle, client: reqwest::Client) {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
     tick.tick().await;
     loop {
         tick.tick().await;
-        let snapshot = registry.snapshot();
-        let term = registry.current_term();
+        let snapshot = raft.registry.snapshot();
+        let term = raft.core.lock().await.current_term();
         let msg = RaftMessage::Heartbeat {
-            from: registry.local_id,
+            from: raft.registry.local_id,
             term,
             sent_at_unix_ms: now_unix_ms(),
         };
@@ -372,45 +237,24 @@ pub async fn heartbeat_loop(registry: Arc<PeerRegistry>, client: reqwest::Client
     }
 }
 
-/// Election-timeout tick: if no heartbeats received from any other peer
-/// in `timeout_ms`, bump the local term. This is *not* a real election
-/// — it just keeps the term counter alive so a future log-replication
-/// path can observe staleness. Returns when the registry is dropped.
-pub async fn election_timer_loop(registry: Arc<PeerRegistry>, timeout_ms: u64) -> Result<()> {
-    let mut tick = tokio::time::interval(std::time::Duration::from_millis(timeout_ms.max(500)));
-    tick.tick().await;
-    loop {
-        tick.tick().await;
-        let now = now_unix_ms();
-        let mut saw_peer_heartbeat = false;
-        for row in registry.snapshot() {
-            if row.is_local || row.last_seen_unix_ms == 0 {
-                continue;
-            }
-            if (now - row.last_seen_unix_ms) < timeout_ms as i64 {
-                saw_peer_heartbeat = true;
-                break;
-            }
-        }
-        // Only bump the term when we have peers AND none of them recently
-        // checked in. A single-node cluster never bumps.
-        let other_peer_count = registry.known_peer_ids().len() - 1;
-        if other_peer_count > 0 && !saw_peer_heartbeat {
-            let new_term = registry.bump_term();
-            info!(
-                new_term,
-                peers = other_peer_count,
-                "election timeout — term bumped"
-            );
-        }
-    }
-}
-
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::raft_core::RaftCore;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    /// The node 1, which is in term 1 of Raft.
+    fn node(registry: Arc<PeerRegistry>) -> RaftHandle {
+        let folder = tempfile::TempDir::new().unwrap();
+        let now = std::time::Instant::now();
+        let mut core = RaftCore::new_for_test(1, vec![1, 2, 3], folder.path(), now);
+        core.become_candidate_for_test(now);
+        let core = Arc::new(Mutex::new(core));
+        RaftHandle { core, registry }
+    }
 
     #[test]
     fn registry_seeds_with_local_node() {
@@ -459,15 +303,6 @@ mod tests {
     }
 
     #[test]
-    fn bump_term_increments_monotonically() {
-        let r = PeerRegistry::new(1, "https://node-1:6443".into());
-        assert_eq!(r.current_term(), 0);
-        assert_eq!(r.bump_term(), 1);
-        assert_eq!(r.bump_term(), 2);
-        assert_eq!(r.current_term(), 2);
-    }
-
-    #[test]
     fn message_envelope_serde_roundtrips() {
         let msg = RaftMessage::Heartbeat {
             from: 7,
@@ -486,44 +321,18 @@ mod tests {
         }
     }
 
-    #[test]
-    fn append_entries_carries_log_entries() {
-        let msg = RaftMessage::AppendEntries {
-            from: 1,
-            term: 5,
-            prev_log_index: 3,
-            prev_log_term: 5,
-            entries: vec![LogEntry {
-                index: 4,
-                term: 5,
-                payload: vec![0xde, 0xad, 0xbe, 0xef],
-            }],
-            leader_commit: 3,
-        };
-        let s = serde_json::to_string(&msg).unwrap();
-        let back: RaftMessage = serde_json::from_str(&s).unwrap();
-        match back {
-            RaftMessage::AppendEntries { entries, .. } => {
-                assert_eq!(entries.len(), 1);
-                assert_eq!(entries[0].payload, vec![0xde, 0xad, 0xbe, 0xef]);
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-
+    /// A heartbeat is no message of Raft, so it says nothing about the term.
     #[tokio::test]
-    async fn handle_heartbeat_adopts_higher_term() {
+    async fn handle_heartbeat_notes_the_peer_and_answers_with_the_term_of_raft() {
         let registry = Arc::new(PeerRegistry::new(1, "https://local:6443".into()));
         registry.add_peer(Peer {
             id: 2,
             url: "https://peer:6443".into(),
         });
-        let state = RaftListenerState {
-            registry: registry.clone(),
-        };
+        let raft = node(registry.clone());
         let ack = handle_raft_message(
             cluster_access::Peer::number(2),
-            State(state),
+            State(raft.clone()),
             Json(RaftMessage::Heartbeat {
                 from: 2,
                 term: 42,
@@ -533,19 +342,17 @@ mod tests {
         .await
         .unwrap();
         assert!(ack.success);
-        assert_eq!(ack.term, 42);
-        assert_eq!(registry.current_term(), 42);
+        assert_eq!(ack.term, 1);
+        assert_eq!(raft.core.lock().await.current_term(), 1);
+        assert!(registry.snapshot()[1].last_seen_unix_ms > 0);
     }
 
     #[tokio::test]
     async fn handle_member_add_grows_registry() {
         let registry = Arc::new(PeerRegistry::new(1, "https://local:6443".into()));
-        let state = RaftListenerState {
-            registry: registry.clone(),
-        };
         let _ = handle_raft_message(
             cluster_access::Peer::number(1),
-            State(state),
+            State(node(registry.clone())),
             Json(RaftMessage::MemberAdd {
                 from: 1,
                 new_peer: Peer {
@@ -561,30 +368,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handle_request_vote_never_grants_today() {
-        let registry = Arc::new(PeerRegistry::new(1, "https://local:6443".into()));
-        let state = RaftListenerState {
-            registry: registry.clone(),
-        };
-        let ack = handle_raft_message(
-            cluster_access::Peer::number(2),
-            State(state),
-            Json(RaftMessage::RequestVote {
-                from: 2,
-                term: 100,
-                last_log_index: 0,
-                last_log_term: 0,
-            }),
-        )
-        .await
-        .unwrap();
-        assert!(!ack.success);
-        assert!(ack.reason.contains("election safety"));
-        // But the term IS adopted even on a denied vote.
-        assert_eq!(registry.current_term(), 100);
-    }
-
-    #[tokio::test]
     async fn handle_members_returns_local_and_peers() {
         let registry = Arc::new(PeerRegistry::new(1, "https://local:6443".into()));
         registry.add_peer(Peer {
@@ -595,12 +378,9 @@ mod tests {
             id: 3,
             url: "https://peer-3:6443".into(),
         });
-        let resp = handle_members(State(RaftListenerState {
-            registry: registry.clone(),
-        }))
-        .await
-        .0;
+        let resp = handle_members(State(node(registry))).await.0;
         assert_eq!(resp.local_id, 1);
+        assert_eq!(resp.current_term, 1);
         assert_eq!(resp.members.len(), 3);
         let ids: Vec<_> = resp.members.iter().map(|m| m.id).collect();
         assert_eq!(ids, vec![1, 2, 3]);

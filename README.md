@@ -86,6 +86,7 @@ cave-runtime/
 ├── crates/                     100+ crates, one workspace
 │   ├── cave-kernel/            shared primitives (Raft, WAL, EventBus, Labels, watch, MVCC)
 │   ├── cave-core/              common types, error, hardened I/O
+│   ├── cave-quorum/            what a node of Raft decides, with a simulation of clusters
 │   ├── cave-auth/              Keycloak parity (OIDC + RBAC + ABAC + SPIFFE)
 │   ├── cave-apiserver/         kube-apiserver parity
 │   ├── cave-etcd/              etcd v3 parity
