@@ -6,7 +6,6 @@
 use super::*;
 use crate::raft_driver::{RaftHandle, RaftRpc, RaftRpcReply, run_driver};
 use crate::raft_transport::PeerRegistry;
-use std::fs;
 use std::sync::Arc;
 use tempfile::TempDir;
 
@@ -260,6 +259,52 @@ async fn the_driver_outlives_a_write_that_fails() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("the node does not stand for election");
+}
+
+// ── What is on the disk ──────────────────────────────────────────────────────
+
+/// After a power cut a file has its new content only if that was synced, and its
+/// new name only if the folder was. So the answer waits for both, in this order.
+#[test]
+fn a_file_and_its_name_are_on_the_disk() {
+    let folder = TempDir::new().unwrap();
+    let below = folder.path().join("raft");
+    let file = below.join("state.bin");
+    let synced = std::cell::RefCell::new(Vec::new());
+    let sync = |opened: &File| {
+        let what = match opened.metadata()?.is_dir() {
+            true => "folder",
+            false => "draft",
+        };
+        let there = fs::read_to_string(&file).unwrap_or_default();
+        synced.borrow_mut().push(format!("{what}: {there}"));
+        Ok(())
+    };
+    // The folder is new, too, and has its name in the one above.
+    replace(&file, b"one", sync).unwrap();
+    assert_eq!(synced.take(), ["folder: ", "draft: ", "folder: one"]);
+    replace(&file, b"two", sync).unwrap();
+    assert_eq!(synced.take(), ["draft: one", "folder: two"]);
+
+    // Some file systems sync no folder. Any other error is one.
+    for (kind, works) in [
+        (ErrorKind::InvalidInput, true),
+        (ErrorKind::Unsupported, true),
+        (ErrorKind::StorageFull, false),
+        (ErrorKind::Other, false),
+    ] {
+        let of_folders = |opened: &File| match opened.metadata()?.is_dir() {
+            true => Err(kind.into()),
+            false => Ok(()),
+        };
+        assert_eq!(replace(&file, b"three", of_folders).is_ok(), works);
+        let of_files = |opened: &File| match opened.metadata()?.is_dir() {
+            true => Ok(()),
+            false => Err(kind.into()),
+        };
+        assert!(replace(&file, b"four", of_files).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"three");
+    }
 }
 
 // ── A file that cannot be read ───────────────────────────────────────────────

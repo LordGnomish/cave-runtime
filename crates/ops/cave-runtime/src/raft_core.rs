@@ -12,7 +12,8 @@
 
 use anyhow::{Context, Result};
 use cave_quorum::{Node, Step, Write};
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write as _};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -96,6 +97,28 @@ impl std::ops::DerefMut for RaftCore {
     }
 }
 
+/// Puts a file with `bytes` in the place of `file`, and returns when it is there
+/// after a power cut, too. `sync` waits until the disk has a file, or the names in a
+/// folder.
+fn replace(file: &Path, bytes: &[u8], sync: impl Fn(&File) -> io::Result<()>) -> io::Result<()> {
+    // Not every file system can sync a folder.
+    let sync_folder = |folder: &Path| match sync(&File::open(folder)?) {
+        Err(e) if matches!(e.kind(), ErrorKind::InvalidInput | ErrorKind::Unsupported) => Ok(()),
+        synced => synced,
+    };
+    let folder = file.parent().unwrap_or(Path::new("."));
+    if !folder.exists() {
+        fs::create_dir_all(folder)?;
+        sync_folder(folder.parent().unwrap_or(Path::new(".")))?;
+    }
+    let draft = file.with_extension("bin.tmp");
+    let mut opened = File::create(&draft)?;
+    opened.write_all(bytes)?;
+    sync(&opened)?;
+    fs::rename(&draft, file)?;
+    sync_folder(folder)
+}
+
 /// Why there is no start with a state that nobody can read, and what the operator
 /// can do.
 fn unreadable(state: &Path) -> String {
@@ -118,7 +141,7 @@ impl RaftCore {
         now: Instant,
     ) -> Result<Self> {
         let state_path = data_dir.join("raft").join("state.bin");
-        let persistent = match std::fs::read(&state_path) {
+        let persistent = match fs::read(&state_path) {
             Ok(bytes) => {
                 let state = form::read_state(&bytes);
                 let state = state.with_context(|| unreadable(&state_path))?;
@@ -152,9 +175,6 @@ impl RaftCore {
 
     /// Writes what `write` changes, and returns when it is on the disk.
     fn save(&self, write: &Write) -> Result<()> {
-        if let Some(parent) = self.state_path.parent() {
-            std::fs::create_dir_all(parent).ok();
-        }
         let stays = &self.persistent.log[..write.keep as usize];
         let saved = form::Saved {
             current_term: write.current_term,
@@ -162,25 +182,8 @@ impl RaftCore {
             log: [stays, &write.entries],
         };
         let bytes = serde_json::to_vec(&saved).context("encode raft PersistentState")?;
-        let tmp_path = self.state_path.with_extension("bin.tmp");
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&tmp_path)
-            .with_context(|| format!("open {}", tmp_path.display()))?;
-        use std::io::Write;
-        f.write_all(&bytes).context("write raft state")?;
-        f.sync_data().context("fsync raft state")?;
-        drop(f);
-        std::fs::rename(&tmp_path, &self.state_path).with_context(|| {
-            format!(
-                "rename {} -> {}",
-                tmp_path.display(),
-                self.state_path.display()
-            )
-        })?;
-        Ok(())
+        replace(&self.state_path, &bytes, File::sync_all)
+            .with_context(|| format!("write {}", self.state_path.display()))
     }
 
     /// Does what a step says, and gives its answer when everything that it stands
