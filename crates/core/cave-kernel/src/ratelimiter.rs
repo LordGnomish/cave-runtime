@@ -137,7 +137,11 @@ impl TokenBucket {
                 }
                 (n - st.tokens) / self.cfg.refill_per_sec
             };
-            let dur = Duration::from_secs_f64(needed.max(0.001).min(1.0));
+            let dur = Duration::from_secs_f64(if needed.is_nan() {
+                0.001
+            } else {
+                needed.clamp(0.001, 1.0)
+            });
             tokio::time::sleep(dur).await;
         }
     }

@@ -80,14 +80,15 @@ impl LeaseManager {
         }
         let now_unix = unix_seconds(now);
         let mut g = self.inner.write().unwrap();
-        if let Some(existing) = g.leases.get(name) {
-            if existing.expires_at_unix > now_unix && existing.holder != holder {
-                return Err(LeaseError::Held {
-                    name: name.into(),
-                    holder: existing.holder.clone(),
-                    expires_at: existing.expires_at_unix,
-                });
-            }
+        if let Some(existing) = g.leases.get(name)
+            && existing.expires_at_unix > now_unix
+            && existing.holder != holder
+        {
+            return Err(LeaseError::Held {
+                name: name.into(),
+                holder: existing.holder.clone(),
+                expires_at: existing.expires_at_unix,
+            });
         }
         g.next_revision += 1;
         let info = LeaseInfo {

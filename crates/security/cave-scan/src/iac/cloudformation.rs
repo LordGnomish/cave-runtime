@@ -56,16 +56,16 @@ impl IacScanner for CloudFormationScanner {
 
 fn scan_s3(props: Option<&Value>, path: &str, out: &mut Vec<IacFinding>) {
     let Some(p) = props else { return };
-    if let Some(acl) = p.get("AccessControl").and_then(Value::as_str) {
-        if acl.starts_with("Public") {
-            out.push(IacFinding {
-                rule_id: "AVD-CFN-0001".into(),
-                severity: Severity::High,
-                message: format!("S3 bucket AccessControl is `{acl}`"),
-                file: path.to_string(),
-                line: 0,
-            });
-        }
+    if let Some(acl) = p.get("AccessControl").and_then(Value::as_str)
+        && acl.starts_with("Public")
+    {
+        out.push(IacFinding {
+            rule_id: "AVD-CFN-0001".into(),
+            severity: Severity::High,
+            message: format!("S3 bucket AccessControl is `{acl}`"),
+            file: path.to_string(),
+            line: 0,
+        });
     }
 }
 

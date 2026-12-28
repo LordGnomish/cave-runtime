@@ -74,10 +74,10 @@ impl CertificateRequestSpec {
         if self.csr_pem.trim().is_empty() {
             return Err("csr_pem must be non-empty".into());
         }
-        if let Some(dur) = self.duration_seconds {
-            if dur <= 0 {
-                return Err("duration_seconds must be > 0".into());
-            }
+        if let Some(dur) = self.duration_seconds
+            && dur <= 0
+        {
+            return Err("duration_seconds must be > 0".into());
         }
         Ok(())
     }
