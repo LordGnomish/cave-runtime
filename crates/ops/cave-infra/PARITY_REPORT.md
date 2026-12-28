@@ -4,7 +4,7 @@ Charter v2 honest close · 2026-05-28
 
 ## Upstream
 
-HashiCorp Terraform v1.12.1 (BSL-1.1)
+HashiCorp Terraform v1.12.1 (BUSL-1.1)
 Source: https://github.com/hashicorp/terraform
 SHA: `33aa0f719b08aa42217777a43df597eefabc4448`
 

@@ -9,6 +9,8 @@
 //!
 //! All user data MUST flow through [`escape`]; raw interpolation is a bug.
 
+use crate::admin::runtime_client::Answer;
+use crate::admin::state::AdminState;
 use std::fmt::Write;
 
 /// HTML attribute / text escaper. Escapes the five XML special characters.
@@ -135,6 +137,28 @@ pub fn page_shell_of(
     })
 }
 
+/// The only row of a table without rows: what would stand there, and why it
+/// does not.
+pub fn nothing(headers: &[&str]) -> String {
+    let what: Vec<_> = headers.iter().filter(|h| !h.is_empty()).copied().collect();
+    format!(
+        r#"<tr class="border-t"><td class="px-3 py-2 text-gray-500" colspan="{n}">Nothing here. Each row would have: {what}. {WHY_EMPTY}</td></tr>"#,
+        n = headers.len(),
+        what = escape(&what.join(", ")),
+    )
+}
+
+/// Why the pages of a server are empty.
+pub const WHY_EMPTY: &str = "The pages are not connected to the modules yet.";
+
+/// In place of figures or settings that nobody has: what would stand there.
+pub fn not_connected(what: &str) -> String {
+    format!(
+        r#"<p class="text-sm text-gray-500">Nothing here. {} would stand here. {WHY_EMPTY}</p>"#,
+        escape(what)
+    )
+}
+
 /// Render an HTML table. `headers` and `rows` are escaped; the caller does
 /// not need to.
 pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
@@ -145,6 +169,9 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
         let _ = write!(out, r#"<th class="px-3 py-2 text-left">{}</th>"#, escape(h));
     }
     out.push_str("</tr></thead><tbody>");
+    if rows.is_empty() {
+        out.push_str(&nothing(headers));
+    }
     for row in rows {
         out.push_str(r#"<tr class="border-t">"#);
         for cell in row {
@@ -169,6 +196,40 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
 /// dashboard's matrix now goes through `table_html` so badges /
 /// links / status icons render as intended.
 pub fn table_html(headers: &[&str], rows: &[Vec<String>]) -> String {
+    table_or(headers, rows, &nothing(headers))
+}
+
+/// The table of a page that has its rows from the server. Without any it says
+/// `why`.
+pub fn table_of_the_server(headers: &[&str], rows: &[Vec<String>], why: &str) -> String {
+    let none = format!(
+        r#"<tr class="border-t"><td class="px-3 py-2 text-gray-500" colspan="{}">{}</td></tr>"#,
+        headers.len(),
+        escape(why)
+    );
+    table_or(headers, rows, &none)
+}
+
+/// The table of a page that asks the apiserver for `what`. It says why it has no
+/// rows, and when they are from an earlier answer.
+pub fn table_of_the_cluster(
+    state: &AdminState,
+    what: &str,
+    headers: &[&str],
+    rows: &[Vec<String>],
+) -> String {
+    match state.answer(what) {
+        Some(answer) if rows.is_empty() => table_of_the_server(headers, rows, &answer.why(what)),
+        None | Some(Answer::Given) => table(headers, rows),
+        Some(answer) => format!(
+            r#"<p class="mb-2 text-sm text-red-700">{} What is here is from before.</p>{}"#,
+            escape(&answer.why(what)),
+            table(headers, rows)
+        ),
+    }
+}
+
+fn table_or(headers: &[&str], rows: &[Vec<String>], none: &str) -> String {
     let mut out = String::new();
     out.push_str(r#"<table class="min-w-full text-sm border-collapse">"#);
     out.push_str(r#"<thead class="bg-gray-100"><tr>"#);
@@ -176,6 +237,9 @@ pub fn table_html(headers: &[&str], rows: &[Vec<String>]) -> String {
         let _ = write!(out, r#"<th class="px-3 py-2 text-left">{}</th>"#, escape(h));
     }
     out.push_str("</tr></thead><tbody>");
+    if rows.is_empty() {
+        out.push_str(none);
+    }
     for row in rows {
         out.push_str(r#"<tr class="border-t">"#);
         for cell in row {

@@ -8,6 +8,7 @@
 use anyhow::Context;
 use axum::{
     Router,
+    extract::State,
     response::{Html, IntoResponse},
     routing::get,
 };
@@ -19,6 +20,7 @@ use cave_core::temporary_folder::{self, TemporaryFolder};
 use clap::{Parser, Subcommand};
 use cluster_runtime::ClusterRuntime;
 use futures::future::join_all;
+use prometheus_client::registry::Registry;
 use socket2::SockRef;
 use std::convert::Infallible;
 use std::future::{IntoFuture, pending};
@@ -40,6 +42,11 @@ mod cluster_tls;
 mod etcd_files;
 mod front_door;
 mod metrics;
+#[cfg(target_os = "linux")]
+mod node;
+mod parts;
+#[cfg(test)]
+mod parts_tests;
 mod portal;
 mod raft_apply;
 mod raft_command;
@@ -51,6 +58,8 @@ mod served;
 mod served_tests;
 mod sign_in;
 mod stop;
+#[cfg(test)]
+mod told_tests;
 
 static PORTAL_HTML: &str = include_str!("portal_index.html");
 
@@ -92,8 +101,41 @@ struct Cli {
     /// Falls back to `$CAVE_DATA_DIR` or `$HOME/.cave/` when omitted.
     #[arg(long, global = true)]
     data_dir: Option<std::path::PathBuf>,
+    #[command(flatten)]
+    node: NodeOptions,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+/// This computer as a node of the cluster.
+#[derive(clap::Args, Clone, Debug)]
+struct NodeOptions {
+    /// Run pods on this computer: it becomes a node of the cluster in the data
+    /// folder, and the first start makes that cluster if there is none. Needs
+    /// Linux, root, an OCI runtime (runc), nftables and iproute2.
+    #[arg(long, global = true, env = "CAVE_RUN_PODS")]
+    run_pods: bool,
+    /// The name of this node; that of the computer if there is none.
+    #[arg(long, global = true, env = "CAVE_NODE_NAME", value_name = "NAME")]
+    node_name: Option<String>,
+    /// The addresses for the pods of this node, a range no other network has.
+    #[arg(
+        long,
+        global = true,
+        env = "CAVE_POD_CIDR",
+        value_name = "RANGE",
+        default_value = "10.42.0.0/24"
+    )]
+    pod_cidr: ipnet::IpNet,
+    /// The addresses of the pods of all nodes together.
+    #[arg(
+        long,
+        global = true,
+        env = "CAVE_CLUSTER_CIDR",
+        value_name = "RANGE",
+        default_value = "10.42.0.0/16"
+    )]
+    cluster_cidr: ipnet::IpNet,
 }
 
 fn default_address() -> IpAddr {
@@ -110,7 +152,27 @@ enum Command {
         #[command(subcommand)]
         cmd: cluster::ClusterCmd,
     },
+    /// This computer as a node (`--run-pods`).
+    Node {
+        #[command(subcommand)]
+        cmd: NodeCmd,
+    },
 }
+
+#[derive(Subcommand)]
+enum NodeCmd {
+    /// Take away what stays when the server ends: the network of the pods and
+    /// the rules for services. The server must not run.
+    CleanUp {
+        /// The pods too, with everything they have on this computer.
+        #[arg(long)]
+        with_pods: bool,
+    },
+}
+
+/// What the log has when `RUST_LOG` does not say: the warnings of every part,
+/// and what the server itself does.
+const DEFAULT_LOG: &str = "warn,cave_runtime=info,tower_http=info";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -122,7 +184,7 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "cave_runtime=info,tower_http=info".into()),
+                .unwrap_or_else(|_| DEFAULT_LOG.into()),
         )
         .json()
         .init();
@@ -133,6 +195,13 @@ async fn main() -> anyhow::Result<()> {
     match &cli.command {
         Some(Command::Cluster { cmd }) => {
             return cluster::dispatch(cmd.clone()).await;
+        }
+        Some(Command::Node {
+            cmd: NodeCmd::CleanUp { with_pods },
+        }) => {
+            let folder = cave_core::data_dir::find(cli.data_dir.as_deref());
+            let folder = folder.context("there is no data folder (--data-dir names one)")?;
+            return clean_up(&folder, cli.node.pod_cidr, *with_pods).await;
         }
         Some(Command::Serve) | None => { /* fall through to serve */ }
     }
@@ -157,10 +226,124 @@ async fn main() -> anyhow::Result<()> {
     let settings = front_door::Settings::from_environment(signing_key.clone(), people)?;
     // Before the modules, because they need room there too.
     let files = temporary_files(&std::env::temp_dir())?;
-    let data_folder = cli.data_dir.as_deref();
+    let data_folder = data_dir.as_deref();
+    let node = node_to_be(&cli.node, data_folder, dev_mode)?;
+    let cluster = ClusterRuntime::load(data_folder)
+        .await
+        .context("the cluster does not start")?;
+    let local = Local::of(cluster.as_ref(), dev_mode);
     let metrics = metrics::Parts::new();
-    let app = modules(data_folder, files.path(), settings, &metrics).await?;
-    serve(cli, app, signing_key, data_dir, dev_mode, files).await
+    let app = modules(data_folder, files.path(), settings, &metrics, &local).await?;
+    let started = Started {
+        node,
+        cluster,
+        local,
+        page: metrics.page,
+    };
+    serve(cli, app, started, signing_key, data_dir, dev_mode, files).await
+}
+
+/// What there is before the ports open.
+struct Started {
+    /// The name of this node, if it is to be one.
+    node: Option<String>,
+    cluster: Option<ClusterRuntime>,
+    local: Local,
+    /// The page of numbers, which gets those of the cluster.
+    page: metrics::Page,
+}
+
+/// What the parts of a node have in common with the routes.
+struct Local {
+    /// The objects of Kubernetes, those of the cluster if there is one.
+    objects: Arc<cave_apiserver::store::ResourceStore>,
+    net: Arc<cave_net::dataplane::NetState>,
+    kubelet: Arc<cave_kubelet::agent::KubeletState>,
+    cri: Arc<cave_cri::routes::CriState>,
+    board: parts::Board,
+}
+
+impl Default for Local {
+    fn default() -> Self {
+        Self {
+            objects: cave_apiserver::new_state(),
+            net: cave_net::new_state(),
+            kubelet: cave_kubelet::new_state(),
+            cri: cave_cri::new_state(),
+            board: Default::default(),
+        }
+    }
+}
+
+impl Local {
+    /// With the objects of `cluster`: what is written on one port is there on
+    /// the other. In developer mode port 8080 has objects of its own. There
+    /// everybody who asks can write, and what a cluster has in it runs with the
+    /// next `--run-pods`.
+    fn of(cluster: Option<&ClusterRuntime>, dev_mode: bool) -> Self {
+        let mut local = Self::default();
+        if let Some(cluster) = cluster.filter(|_| !dev_mode) {
+            local.objects = cluster.apiserver_store.clone();
+        }
+        local
+    }
+}
+
+/// The name this computer gets as a node, if it is to be one and can. If
+/// something is missing the server runs all the same, without pods.
+#[cfg(target_os = "linux")]
+fn node_to_be(
+    options: &NodeOptions,
+    data_dir: Option<&std::path::Path>,
+    dev_mode: bool,
+) -> anyhow::Result<Option<String>> {
+    if !options.run_pods {
+        return Ok(None);
+    }
+    anyhow::ensure!(
+        !dev_mode,
+        "CAVE_DEV_MODE and --run-pods do not go together: leave out one of them"
+    );
+    let missing = node::missing();
+    if !missing.is_empty() {
+        let missing = missing.join("; ");
+        tracing::warn!("no pods run on this computer, although --run-pods says so: {missing}");
+        return Ok(None);
+    }
+    let folder = data_dir.context("--run-pods needs a data folder (--data-dir names one)")?;
+    let name = node::name(options.node_name.as_deref())?;
+    if !folder.join("cluster.json").exists() {
+        cluster::make(folder)?;
+    }
+    Ok(Some(name))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn node_to_be(
+    options: &NodeOptions,
+    _: Option<&std::path::Path>,
+    _: bool,
+) -> anyhow::Result<Option<String>> {
+    if options.run_pods {
+        tracing::warn!(
+            "no pods run on this computer, although --run-pods says so: they need Linux"
+        );
+    }
+    Ok(None)
+}
+
+#[cfg(target_os = "linux")]
+async fn clean_up(
+    folder: &std::path::Path,
+    range: ipnet::IpNet,
+    with_pods: bool,
+) -> anyhow::Result<()> {
+    node::clean_up::run(folder, range, with_pods).await
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn clean_up(_: &std::path::Path, _: ipnet::IpNet, _: bool) -> anyhow::Result<()> {
+    anyhow::bail!("only Linux can be a node")
 }
 
 /// A folder in `parent` for the files that this server has while it runs. What
@@ -202,14 +385,15 @@ async fn modules(
     temporary_files: &std::path::Path,
     front_door: front_door::Settings,
     metrics: &metrics::Parts,
+    local: &Local,
 ) -> anyhow::Result<Router> {
     // Phase 1 states
-    let net_state = cave_net::new_state();
-    let kubelet_state = cave_kubelet::new_state();
+    let net_state = local.net.clone();
+    let kubelet_state = local.kubelet.clone();
     let scheduler_state = cave_scheduler::new_state();
-    let apiserver_state = cave_apiserver::new_state();
+    let apiserver_state = local.objects.clone();
     let etcd_state = cave_etcd::new_state();
-    let cri_state = cave_cri::new_state();
+    let cri_state = local.cri.clone();
     let secrets_state = Arc::new(cave_secrets::SecretsState::default());
     let lint_state = Arc::new(cave_lint::LintState::default());
     let flags_state = Arc::new(cave_flags::FlagsState::default());
@@ -238,11 +422,10 @@ async fn modules(
     let workflows_state = Arc::new(cave_workflows::State::default());
     let scan_state = Arc::new(cave_scan::State::default());
     let portal_state = Arc::new(cave_portal::PortalState::default());
-    // AdminState backs the per-module `/admin/*` views. Probe the data
-    // dir for a kubeconfig; if found, install an `ApiserverClient` so
-    // the admin views materialise live data from the apiserver instead
-    // of seeded fixtures.
-    let admin_state = Arc::new(cave_portal::admin::state::AdminState::seeded());
+    // AdminState backs the per-module `/admin/*` views, and starts empty.
+    // Probe the data dir for a kubeconfig; if found, install an
+    // `ApiserverClient` so that the views that know it ask the apiserver.
+    let admin_state = Arc::new(cave_portal::admin::state::AdminState::empty());
     {
         use cave_portal::admin::runtime_client::{WireOutcome, probe_data_dir_for_runtime};
         let outcome = probe_data_dir_for_runtime(&admin_state, data_dir);
@@ -251,12 +434,10 @@ async fn modules(
                 info!(data_dir = ?data_dir, "portal admin → ApiserverClient (real-runtime mode)");
             }
             WireOutcome::NoDataDir => {
-                info!("portal admin → seeded fixtures (no data dir / no kubeconfig)");
+                info!("portal admin → empty (no data dir / no kubeconfig)");
             }
             WireOutcome::KubeconfigBroken => {
-                tracing::warn!(
-                    "portal admin → seeded fixtures (kubeconfig present but unparseable)"
-                );
+                tracing::warn!("portal admin → empty (kubeconfig present but unparseable)");
             }
         }
     }
@@ -347,13 +528,16 @@ async fn modules(
         // Portal UI
         .route("/", get(portal))
         // Core health endpoints
-        .route("/health", get(health))
-        .route("/ready", get(ready))
+        .route("/health", get(health).with_state(local.board.clone()))
+        .route("/ready", get(ready).with_state(local.board.clone()))
         // cave-apiserver has the other two of the three, /healthz and /readyz.
         .route("/livez", get(livez))
         // API
         .route("/api/modules", get(api_modules))
-        .route("/api/health", get(api_health))
+        .route(
+            "/api/health",
+            get(api_health).with_state(local.board.clone()),
+        )
         // Workspace parity-index passthrough — the on-disk artifact at
         // docs/parity/parity-index.json is regenerated by
         // scripts/build-parity-index.py and embedded by
@@ -368,11 +552,11 @@ async fn modules(
         // surfaced as inline endpoints — no separate axum router needed).
         .route(
             "/api/portal/controller-manager/health",
-            get(api_controller_manager_health),
+            get(api_controller_manager_health).with_state(local.board.clone()),
         )
         .route(
             "/api/controller-manager/leader",
-            get(api_controller_manager_leader),
+            get(api_controller_manager_leader).with_state(local.board.clone()),
         )
         .route(
             "/api/controller-manager/controllers",
@@ -380,7 +564,7 @@ async fn modules(
         )
         .route(
             "/api/controller-manager/status",
-            get(api_controller_manager_status),
+            get(api_controller_manager_status).with_state(local.board.clone()),
         )
         .route(
             "/api/controller-manager/parity",
@@ -516,6 +700,9 @@ async fn modules(
     // A token for whoever asks. It is in no release.
     #[cfg(feature = "developer-mode")]
     let app = app.merge(cave_auth::auth_routes::for_developers());
+    let mut of_people = Registry::default();
+    front_door.sign_in().register(&mut of_people);
+    metrics.page.add(Arc::new(of_people));
     let app = front_door::before(app, front_door, &metrics.http)
         // Middleware
         .layer(axum::middleware::from_fn(api_no_cache_layer))
@@ -535,6 +722,7 @@ async fn modules(
 async fn serve(
     cli: Cli,
     app: Router,
+    started: Started,
     signing_key: SigningKey,
     data_dir: Option<std::path::PathBuf>,
     dev_mode: bool,
@@ -544,9 +732,13 @@ async fn serve(
     // 2379 for etcd and 6443 for the apiserver, with TLS. One that cannot open
     // them as they should be ends the program and says why: there is no way to
     // go on without the check who is there.
-    let cluster = ClusterRuntime::load(cli.data_dir.as_deref())
-        .await
-        .context("the cluster does not start")?;
+    let Started {
+        node,
+        cluster,
+        local,
+        page,
+    } = started;
+    let mut opened = None;
     match &cluster {
         Some(cluster) => {
             info!(
@@ -554,9 +746,11 @@ async fn serve(
                 data_dir = %cluster.data_dir.display(),
                 "production-mode cluster detected — starting dedicated TLS listeners"
             );
+            page.add(cluster.numbers.part.clone());
             let ports = cluster.clone().open_ports().await;
             let ports = ports.context("the cluster does not start")?;
             info!(apiserver = %ports.apiserver, etcd = %ports.etcd, "the ports of the cluster are open");
+            opened = Some(ports);
         }
         None => info!("no cluster.json found — development mode (unified listener only)"),
     }
@@ -589,6 +783,18 @@ async fn serve(
     if !address.ip().to_canonical().is_loopback() {
         tracing::warn!("{}", for_others(dev_mode));
     }
+    // The last thing that starts, and the first that ends.
+    #[cfg(target_os = "linux")]
+    let parts = match (node, &cluster, &opened) {
+        (Some(name), Some(cluster), Some(ports)) => {
+            info!(node = %name, "this computer runs pods");
+            let (range, all) = (cli.node.pod_cidr, cli.node.cluster_cidr);
+            Some(node::begin(&name, range, all, cluster, ports, &local)?)
+        }
+        _ => None,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _ = (node, opened, local);
     info!(%address, "CAVE Runtime listening");
     // `into_make_service_with_connect_info::<SocketAddr>()` is required by
     // every handler that extracts `ConnectInfo<SocketAddr>` (gateway proxy
@@ -608,6 +814,11 @@ async fn serve(
         signal = requests.next() => Ok(signal),
         never = look_after(&mut tokens) => match never {},
     };
+    #[cfg(target_os = "linux")]
+    if let Some(parts) = parts {
+        info!("the parts of the node end; its pods and services go on");
+        parts.stop().await;
+    }
     // The port is still taken. When it is free, whoever takes it could get a
     // token that is still there.
     for token in &mut tokens {
@@ -717,17 +928,28 @@ async fn not_found(uri: axum::http::Uri) -> axum::response::Response {
     (StatusCode::NOT_FOUND, Html(PORTAL_404_HTML)).into_response()
 }
 
-async fn health() -> axum::Json<serde_json::Value> {
+/// The names of the parts of the node and how they are. Why one is not ready is
+/// in the log, and not here, where everybody asks.
+async fn health(State(board): State<parts::Board>) -> axum::Json<serde_json::Value> {
+    let all = board.all().into_iter();
+    let parts = all.map(|part| (part.name.to_string(), part.state.word().into()));
     axum::Json(serde_json::json!({
-        "status": "ok",
+        "status": if board.is_ready() { "ok" } else { "degraded" },
+        "parts": serde_json::Map::from_iter(parts),
         "runtime": "cave-runtime",
         "version": env!("CARGO_PKG_VERSION"),
         "upstream_tracked": cave_upstream::TRACKED_PROJECTS.len(),
     }))
 }
 
-async fn ready() -> axum::Json<serde_json::Value> {
-    axum::Json(serde_json::json!({ "ready": true }))
+/// Ready when every part of the node is; without a node, from the start.
+async fn ready(State(board): State<parts::Board>) -> impl IntoResponse {
+    let is_ready = board.is_ready();
+    let status = match is_ready {
+        true => axum::http::StatusCode::OK,
+        false => axum::http::StatusCode::SERVICE_UNAVAILABLE,
+    };
+    (status, axum::Json(serde_json::json!({ "ready": is_ready })))
 }
 
 async fn livez() -> &'static str {
@@ -738,35 +960,69 @@ async fn api_modules() -> axum::Json<serde_json::Value> {
     axum::Json(served::list())
 }
 
-async fn api_controller_manager_health() -> axum::Json<serde_json::Value> {
+/// The work of these two is done by the apiserver of a cluster, so the part
+/// `controllers` does not start them.
+const DONE_BY_THE_APISERVER: [&str; 2] = ["generic-garbage-collector", "namespace-controller"];
+
+/// What is told about the controllers: how the part of this program is that
+/// runs them.
+fn controllers(board: &parts::Board) -> (&'static str, usize, String) {
+    let all = board.all();
+    match all.into_iter().find(|part| part.name == "controllers") {
+        Some(part) if part.state == parts::State::Ready => (
+            "healthy",
+            cave_controller_manager::run::CONTROLLERS.len() - DONE_BY_THE_APISERVER.len(),
+            String::new(),
+        ),
+        Some(part) => (part.state.word(), 0, part.state.why().into()),
+        None => ("not running", 0, "this program runs no controllers".into()),
+    }
+}
+
+async fn api_controller_manager_health(
+    State(board): State<parts::Board>,
+) -> axum::Json<serde_json::Value> {
+    let (status, active, why) = controllers(&board);
     axum::Json(serde_json::json!({
-        "status": "healthy",
+        "status": status,
+        "why": why,
         "module": "cave-controller-manager",
         "upstream_version": cave_controller_manager::UPSTREAM_VERSION,
         "upstream_pkg": cave_controller_manager::UPSTREAM_PKG,
-        "controllers_active": cave_controller_manager::CONTROLLERS.len(),
+        "controllers_active": active,
     }))
 }
 
-async fn api_controller_manager_leader() -> axum::Json<serde_json::Value> {
-    axum::Json(cave_controller_manager::leader_state(
-        std::env::var("CAVE_POD_NAME")
-            .as_deref()
-            .unwrap_or("manager-0"),
-    ))
+/// Only one program runs the controllers, so it holds no lease.
+async fn api_controller_manager_leader(
+    State(board): State<parts::Board>,
+) -> axum::Json<serde_json::Value> {
+    let (_, active, _) = controllers(&board);
+    let holder = std::env::var("CAVE_POD_NAME").unwrap_or_else(|_| "manager-0".into());
+    let mut state = cave_controller_manager::leader_state(&holder);
+    if active == 0 {
+        state["holder_identity"] = serde_json::Value::Null;
+    }
+    state["controllers_active"] = active.into();
+    axum::Json(state)
 }
 
 async fn api_controller_manager_controllers() -> axum::Json<serde_json::Value> {
     axum::Json(serde_json::json!({
-        "total": cave_controller_manager::CONTROLLERS.len(),
-        "controllers": cave_controller_manager::CONTROLLERS,
+        "total": cave_controller_manager::run::CONTROLLERS.len(),
+        "controllers": cave_controller_manager::run::CONTROLLERS,
+        "done_by_the_apiserver": DONE_BY_THE_APISERVER,
     }))
 }
 
-async fn api_controller_manager_status() -> axum::Json<serde_json::Value> {
+async fn api_controller_manager_status(
+    State(board): State<parts::Board>,
+) -> axum::Json<serde_json::Value> {
+    let (status, active, why) = controllers(&board);
     axum::Json(serde_json::json!({
-        "status": "healthy",
-        "controllers_active": cave_controller_manager::CONTROLLERS.len(),
+        "status": status,
+        "why": why,
+        "controllers_active": active,
         "upstream_version": cave_controller_manager::UPSTREAM_VERSION,
     }))
 }
@@ -780,10 +1036,11 @@ async fn api_controller_manager_parity() -> axum::Json<serde_json::Value> {
 
 async fn api_cloud_controller_manager_health() -> axum::Json<serde_json::Value> {
     axum::Json(serde_json::json!({
-        "status": "healthy",
+        // The crate has models of them, and nothing here runs one.
+        "status": "not running",
         "module": "cave-cloud-controller-manager",
         "upstream_version": cave_cloud_controller_manager::UPSTREAM_VERSION,
-        "controllers_active": cave_cloud_controller_manager::CLOUD_CONTROLLERS.len(),
+        "controllers_active": 0,
         "providers": cave_cloud_controller_manager::PROVIDERS,
     }))
 }
@@ -865,11 +1122,12 @@ async fn api_cache_health() -> axum::Json<serde_json::Value> {
     }))
 }
 
-async fn api_health() -> axum::Json<serde_json::Value> {
+async fn api_health(State(board): State<parts::Board>) -> axum::Json<serde_json::Value> {
+    let (state, ..) = controllers(&board);
     let mut modules = served::states();
     let controllers = serde_json::json!({
-        "controller-manager":      { "status": "healthy", "endpoint": "/api/portal/controller-manager/health" },
-        "cloud-controller-manager":{ "status": "healthy", "endpoint": "/api/portal/cloud-controller-manager/health" },
+        "controller-manager":      { "status": state, "endpoint": "/api/portal/controller-manager/health" },
+        "cloud-controller-manager":{ "status": "not running", "endpoint": "/api/portal/cloud-controller-manager/health" },
         "cache":   { "status": "not running", "endpoint": "/api/cache/health" },
     });
     modules.extend(controllers.as_object().cloned().unwrap_or_default());

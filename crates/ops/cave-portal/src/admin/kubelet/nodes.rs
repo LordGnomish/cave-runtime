@@ -7,7 +7,7 @@
 
 use super::KubeletViewError;
 use crate::admin::permission::{Permission, RequestCtx};
-use crate::admin::render::{escape, table};
+use crate::admin::render::{escape, table_of_the_cluster};
 use crate::admin::state::{AdminState, KubeletPod, SchedulerNode, scope};
 
 /// One row in the Nodes table — joins SchedulerNode capacity with the
@@ -92,7 +92,9 @@ pub fn render_section(state: &AdminState, ctx: &RequestCtx) -> Result<String, Ku
 </section>"#,
         n = rows.len(),
         ready = ready_count(&rows),
-        tbl = table(
+        tbl = table_of_the_cluster(
+            state,
+            "nodes",
             &[
                 "name",
                 "status",

@@ -8,7 +8,7 @@ Tracked by `parity.manifest.toml`. Current fill ratio: **0.0000** (honest: 0.000
 
 ## Upstream
 
-- [nobl9/nobl9-go](https://github.com/nobl9/nobl9-go) — `Nobl9 SLO SDK (Go)` (License: MIT), tracked at version `v0.126.1`.
+- [nobl9/nobl9-go](https://github.com/nobl9/nobl9-go) — `Nobl9 SLO SDK (Go)` (License: MPL-2.0), tracked at version `v0.126.1`.
 
 
 ## Public surface

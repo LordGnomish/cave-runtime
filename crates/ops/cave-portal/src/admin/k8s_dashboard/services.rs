@@ -24,6 +24,7 @@ pub fn list_services(
     ctx: &RequestCtx,
 ) -> Result<Vec<ServiceRow>, K8sDashboardViewError> {
     let workloads = super::workloads::list_workloads(state, ctx)?;
+    only_in_examples!(state);
     use std::collections::BTreeMap;
     let mut endpoints: BTreeMap<String, u32> = BTreeMap::new();
     for w in &workloads {

@@ -35,6 +35,7 @@ pub fn list_panels(
     ctx: &RequestCtx,
 ) -> Result<Vec<PanelRow>, GrafanaViewError> {
     let dashboards = dashboards::list_dashboards(state, ctx)?;
+    only_in_examples!(state);
     ctx.authorise(Permission::GrafanaRead)?;
     let mut out = Vec::new();
     for d in dashboards {

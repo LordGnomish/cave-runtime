@@ -10,6 +10,9 @@ mod etcd_clients;
 mod files;
 mod key_exchange;
 mod nodes;
+// With the helpers of `metrics::tests`, which are there on Linux only.
+#[cfg(target_os = "linux")]
+mod numbers;
 mod peers;
 mod restarts;
 mod rights;

@@ -345,3 +345,35 @@ async fn a_client_can_ask_once_and_listen() {
     let answer = answers.message().await.unwrap().unwrap();
     assert_eq!(events(&answer), ["PUT /a=1 "]);
 }
+
+/// What is not on the disk can become another change, if the power goes.
+#[tokio::test]
+async fn a_change_is_sent_when_it_is_kept() {
+    let server = Server::new();
+    server.store.has_a_log();
+    let mut stream = Stream::open(&server, "").await;
+    server.put("/a", "1").await;
+    // Neither a watch that begins now nor one from the past has it.
+    for start_revision in [0, 1] {
+        let watch = pb::WatchCreateRequest {
+            start_revision,
+            ..below()
+        };
+        let created = stream.create(watch).await;
+        assert_eq!(revision(&created.header), 1);
+    }
+    server.put("/a", "2").await;
+    stream.send(RequestUnion::ProgressRequest(Default::default()));
+    let progress = stream.next().await;
+    assert_eq!((progress.watch_id, revision(&progress.header)), (-1, 1));
+
+    server.store.is_kept_up_to(2);
+    for _ in 0..2 {
+        assert_eq!(stream.events().await, (vec!["PUT /a=1 ".into()], 2));
+    }
+    assert!(stream.is_quiet().await);
+    server.store.is_kept_up_to(3);
+    for _ in 0..2 {
+        assert_eq!(stream.events().await, (vec!["PUT /a=2 ".into()], 3));
+    }
+}

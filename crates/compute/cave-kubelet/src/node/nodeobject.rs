@@ -208,13 +208,15 @@ impl NodeObject {
         let images = images.into_iter().take(IMAGES).map(
             |known| json!({"names": [known.image.reference], "sizeBytes": known.image.size_bytes}),
         );
+        let conditions = conditions(&health, parts.clock.now());
+        self.pods.shared().show_conditions(conditions.clone());
         json!({
             "capacity": amounts(&config.capacity),
             "allocatable": amounts(&config.allocatable()),
             "addresses": addresses,
             "nodeInfo": info,
             "images": images.collect::<Vec<_>>(),
-            "conditions": conditions(&health, parts.clock.now()),
+            "conditions": conditions,
             "daemonEndpoints": {"kubeletEndpoint": {"Port": self.port.unwrap_or(0)}},
         })
     }
