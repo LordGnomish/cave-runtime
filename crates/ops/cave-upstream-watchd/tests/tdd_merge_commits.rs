@@ -177,3 +177,79 @@ fn a_merge_of_three_branches_is_judged_too() {
         verdict.details
     );
 }
+
+/// The work of a branch is on `main` as one commit, and the branch is brought
+/// to the same content.
+fn work_is_on_main() -> Repo {
+    let repo = Repo::new();
+    repo.git(&["checkout", "-q", "-b", "work", "main"]);
+    // Nobody has written a test for it.
+    repo.commit("crates/ops/cave-foo/src/old.rs", "// code\n");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["merge", "-q", "--squash", "work"]);
+    repo.git(&["commit", "-q", "-m", "the work of the branch (#1)"]);
+    repo.commit("crates/ops/cave-other/src/lib.rs", "// code\n");
+    repo.git(&["checkout", "-q", "work"]);
+    repo.git(&["merge", "-q", "-s", "ours", "-m", "it is there", "main~"]);
+    repo.git(&["merge", "-q", "-m", "and what followed", "main"]);
+    repo
+}
+
+#[test]
+fn a_branch_that_lives_on_is_judged_by_what_is_new() {
+    let repo = work_is_on_main();
+    repo.commit("crates/ops/cave-foo/tests/new.rs", "// test\n");
+    repo.commit("crates/ops/cave-foo/src/new.rs", "// code\n");
+    let verdict = repo.verdict("main", "work");
+    assert!(verdict.is_pass(), "{:?}", verdict.details.violations);
+    assert_eq!(verdict.details.commits.len(), 2);
+
+    // As GitHub joins the two for a pull request.
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit("README.md", "main goes on\n");
+    repo.git(&["checkout", "-q", "-b", "joined"]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "joined", "work"]);
+    let verdict = repo.verdict("main", "joined");
+    assert!(verdict.is_pass(), "{:?}", verdict.details.violations);
+
+    repo.git(&["checkout", "-q", "work"]);
+    repo.commit("crates/data/cave-bar/src/lib.rs", "// code\n");
+    assert!(!repo.verdict("main", "work").is_pass());
+}
+
+#[test]
+fn work_that_is_not_on_main_counts_after_a_merge_with_it() {
+    let repo = Repo::new();
+    repo.git(&["checkout", "-q", "-b", "work", "main"]);
+    repo.commit("crates/ops/cave-foo/src/lib.rs", "// code\n");
+    repo.main_goes_on();
+    repo.git(&["checkout", "-q", "work"]);
+    repo.git(&["merge", "-q", "-m", "with main", "main"]);
+    repo.commit("crates/ops/cave-foo/tests/foo.rs", "// test\n");
+    assert!(!repo.verdict("main", "work").is_pass());
+}
+
+#[test]
+fn work_that_comes_by_another_way_counts() {
+    let repo = work_is_on_main();
+    // Another branch begins at the old commit and brings its work again.
+    repo.git(&["checkout", "-q", "-b", "other", "work~2"]);
+    repo.commit("crates/data/cave-bar/tests/bar.rs", "// test\n");
+    repo.git(&["checkout", "-q", "work"]);
+    repo.git(&["merge", "-q", "-m", "the other one", "other"]);
+    assert!(!repo.verdict("main", "work").is_pass());
+
+    // The same when the other branch has joined with `main` in between.
+    let repo = work_is_on_main();
+    repo.git(&["checkout", "-q", "-b", "other", "work~2"]);
+    repo.git(&["merge", "-q", "-m", "with main", "main"]);
+    repo.commit("crates/ops/cave-foo/src/old.rs", "// more code\n");
+    repo.git(&["checkout", "-q", "work"]);
+    repo.git(&["merge", "-q", "-m", "the other one", "other"]);
+    let verdict = repo.verdict("main", "work");
+    assert!(
+        verdict.details.commits.len() >= 4,
+        "{:?}",
+        verdict.details.commits
+    );
+}

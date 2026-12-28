@@ -26,6 +26,7 @@ pub fn list_workloads(
     ctx: &RequestCtx,
 ) -> Result<Vec<WorkloadRow>, KialiViewError> {
     let edges = super::topology::list_edges(state, ctx)?;
+    only_in_examples!(state);
     let nodes = super::topology::list_nodes(&edges);
     Ok(nodes
         .into_iter()

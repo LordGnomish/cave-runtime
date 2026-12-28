@@ -33,7 +33,7 @@ These files come from other projects, and keep their licence. Its text is
 in the folder LICENSES of the repository, of the archives of a release and of
 /usr/share/licenses/cave-runtime in the container image.
 
-  * etcd v3.6.10, https://github.com/etcd-io/etcd, Apache-2.0,
+  * etcd v3.7.5, https://github.com/etcd-io/etcd, Apache-2.0,
     Copyright The etcd Authors:
       crates/compute/cave-etcd/proto/auth.proto
       crates/compute/cave-etcd/proto/kv.proto

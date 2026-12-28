@@ -17,6 +17,7 @@ pub struct AlarmRow {
 
 pub fn list_alarms(state: &AdminState, ctx: &RequestCtx) -> Result<Vec<AlarmRow>, EtcdViewError> {
     ctx.authorise(Permission::EtcdRead)?;
+    only_in_examples!(state);
     // Derive from KV size: large stores get a synthetic NOSPACE warning.
     let kv = super::keyspace::list_kv(state, ctx)?;
     let total_value_bytes: u64 = kv.iter().map(|r| r.value.len() as u64).sum();
@@ -36,6 +37,16 @@ pub(super) fn render_section(
     state: &AdminState,
     ctx: &RequestCtx,
 ) -> Result<String, EtcdViewError> {
+    only_in_examples!(state, {
+        ctx.authorise(Permission::EtcdRead)?;
+        format!(
+            r#"<section id="etcd-alarms" class="mt-6">
+  <h2 class="text-lg font-semibold mb-2">Alarms</h2>
+  {}
+</section>"#,
+            crate::admin::render::not_connected("The alarms of etcd")
+        )
+    });
     let rows = list_alarms(state, ctx)?;
     if rows.is_empty() {
         return Ok(r#"<section id="etcd-alarms" class="mt-6">
