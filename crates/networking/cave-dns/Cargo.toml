@@ -40,7 +40,7 @@ dashmap = "6"
 arc-swap = "1"
 
 # File watching (zone reload)
-notify = "6"
+notify = "9"
 
 # TLS stack
 cave-core     = { path = "../../core/cave-core", features = ["tls"] }
