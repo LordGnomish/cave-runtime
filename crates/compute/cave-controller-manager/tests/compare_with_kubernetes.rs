@@ -63,7 +63,7 @@ fn api(c: &kube::Client, kind: &str) -> Api<DynamicObject> {
 }
 
 struct Cluster {
-    _server: RealServer,
+    server: RealServer,
     client: kube::Client,
     stop: CancellationToken,
 }
@@ -115,7 +115,7 @@ impl Cluster {
             nodes.create(&PostParams::default(), &n).await.unwrap();
         }
         let me = Cluster {
-            _server: server,
+            server,
             client: client.clone(),
             stop: stop.clone(),
         };
@@ -134,7 +134,8 @@ impl Cluster {
             .create(&PostParams::default(), &ns)
             .await
             .unwrap();
-        // The quota only lets in what comes after the first count.
+        // The quota only lets in what comes after the first count, and that goes for
+        // what the controllers make as well.
         for doc in include_str!("manifests/all.objects").split("\n---\n") {
             let v: Value = kube_yaml(doc);
             let kind = v["kind"].as_str().unwrap().to_string();
@@ -154,6 +155,14 @@ impl Cluster {
                 },
             )
             .await;
+            if kind == "ResourceQuota" {
+                let name = o.metadata.name.as_deref().unwrap();
+                within(Duration::from_secs(20), "the quota has counted", || async {
+                    let quota = api(&self.client, &kind).get(name).await.unwrap();
+                    quota.data["status"]["used"].is_object()
+                })
+                .await;
+            }
         }
     }
 
@@ -162,6 +171,17 @@ impl Cluster {
             .patch(name, &PatchParams::default(), &Patch::Merge(p))
             .await
             .unwrap();
+    }
+
+    /// What the warnings say, for whoever looks for the reason of a difference.
+    async fn print_warnings(&self, who: &str) {
+        let events = api(&self.client, "Event");
+        for e in events.list(&ListParams::default()).await.unwrap().items {
+            let d = &e.data;
+            if d["type"] == "Warning" {
+                println!("WARNING {who} {}: {}", d["reason"], d["message"]);
+            }
+        }
     }
 
     /// Every object of the namespace, with everything taken out that differs
@@ -220,9 +240,16 @@ impl Cluster {
             .list(&ListParams::default())
             .await
             .unwrap();
+        // Two that write the same object at the same moment are a matter of time,
+        // and whoever comes too late tries it again.
+        let too_late = |e: &&DynamicObject| {
+            let message = e.data["message"].as_str().unwrap_or("");
+            message.contains("the object has been modified")
+        };
         let mut events: Vec<String> = list
             .items
             .iter()
+            .filter(|e| !too_late(e))
             .map(|e| {
                 let d = &e.data;
                 let s = |v: &Value| v.as_str().unwrap_or("").to_string();
@@ -251,8 +278,21 @@ impl Cluster {
 
 type State = BTreeMap<String, Vec<String>>;
 
-/// Waits until nothing changes any more on both sides, for five seconds that
-/// lie within one minute, so that the CronJobs have started as often.
+/// So much there is of these at the least when the controllers have begun.
+const LEAST: [(&str, usize); 4] = [
+    ("Pod", 15),
+    ("ReplicaSet", 3),
+    ("EndpointSlice", 3),
+    ("ConfigMap", 1),
+];
+
+fn has_begun(s: &State) -> bool {
+    LEAST.iter().all(|(kind, least)| s[*kind].len() >= *least)
+}
+
+/// Waits until both sides have begun and nothing changes any more, for five
+/// seconds that lie within one minute, so that the CronJobs have started as
+/// often.
 async fn settled(a: &Cluster, b: &Cluster) -> (State, State) {
     let mut last = tokio::join!(a.state(), b.state());
     let mut since = chrono::Utc::now();
@@ -260,13 +300,21 @@ async fn settled(a: &Cluster, b: &Cluster) -> (State, State) {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let new = tokio::join!(a.state(), b.state());
         let now = chrono::Utc::now();
-        if new != last || now.timestamp() / 60 != since.timestamp() / 60 {
+        let (is_same, has_begun) = (new == last, has_begun(&new.0) && has_begun(&new.1));
+        if !is_same || !has_begun || now.timestamp() / 60 != since.timestamp() / 60 {
             since = now;
         }
         last = new;
         if (now - since).num_seconds() >= 5 {
-            break;
+            return last;
         }
+    }
+    for (who, cluster, state) in [("Kubernetes", a, &last.0), ("ours", b, &last.1)] {
+        assert!(
+            has_begun(state),
+            "{who} has made too little to say anything{}",
+            cluster.server.last_words()
+        );
     }
     last
 }
@@ -571,17 +619,6 @@ fn compare(
             .unwrap();
         }
     }
-    for (kind, least) in [
-        ("Pod", 15),
-        ("ReplicaSet", 3),
-        ("EndpointSlice", 3),
-        ("ConfigMap", 1),
-    ] {
-        assert!(
-            theirs[kind].len() >= least,
-            "{step}: too few of {kind} to say anything"
-        );
-    }
     for (kind, a) in theirs {
         let b = &ours[kind];
         let (mut only_a, mut only_b) = (Vec::new(), b.clone());
@@ -658,6 +695,12 @@ async fn the_same_objects_as_kubernetes() {
         Cluster::start(bin, true)
     );
     let mut n = 0;
+    // Both make their CronJobs in the same minute. One that is there when a
+    // minute begins starts once more than one that is made just after that.
+    let second = chrono::Utc::now().timestamp() as u64 % 60;
+    if second > 40 {
+        tokio::time::sleep(Duration::from_secs(61 - second)).await;
+    }
     tokio::join!(theirs.apply(), ours.apply());
     let (a, b) = settled(&theirs, &ours).await;
     n += compare("applied", &a, &b);
@@ -709,6 +752,10 @@ async fn the_same_objects_as_kubernetes() {
     }
     let (a, b) = settled(&theirs, &ours).await;
     n += compare("deleted", &a, &b);
+    if n > 0 {
+        theirs.print_warnings("of Kubernetes").await;
+        ours.print_warnings("of ours").await;
+    }
 
     for c in [&theirs, &ours] {
         let all: Api<Namespace> = Api::all(c.client.clone());
