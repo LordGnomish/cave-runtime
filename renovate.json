@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
-    "Gate 6 of CONTRIBUTING.md, always the latest upstream: every library and every action stays at its current stable release.",
+    "Gate 6 of CONTRIBUTING.md, always the latest upstream: every library stays at its current stable release.",
     "Newer ones come as pull requests on Monday morning, signed off as CONTRIBUTING.md asks."
   ],
   "extends": ["config:recommended"],
@@ -15,10 +15,13 @@
     "enabled": true,
     "schedule": ["* 0-5 * * 1"]
   },
+  "github-actions": {
+    "enabled": false
+  },
   "packageRules": [
     {
-      "description": "What Cargo.lock can take by itself comes with the weekly renewal of that file, and small steps of the actions are one pull request.",
-      "matchManagers": ["cargo", "github-actions", "dockerfile"],
+      "description": "What Cargo.lock can take by itself comes with the weekly renewal of that file.",
+      "matchManagers": ["cargo", "dockerfile"],
       "matchUpdateTypes": ["patch", "digest"],
       "groupName": "small steps"
     },
@@ -44,10 +47,6 @@
       "matchManagers": ["cargo"],
       "matchPackageNames": ["rustls", "rustls-*", "tokio-rustls", "axum-server"],
       "groupName": "TLS"
-    },
-    {
-      "matchManagers": ["github-actions"],
-      "semanticCommitType": "ci"
     }
   ]
 }

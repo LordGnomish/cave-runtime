@@ -135,6 +135,8 @@ git merge -s ours origin/<branch>
 git checkout -B <branch>
 ```
 
+Whoever changes a `uses:` line runs `gh actions-lock --no-narrow` and commits the updated `.github/workflows/actions.lock` with that change.
+
 ## Drafts
 
 Open a pull request as a draft while you work on it. A draft runs the quick
