@@ -1,0 +1,5 @@
+# The crates that the pinned Rattle compiler takes as they are: tried once, by hand,
+# with `proved = False`. A crate that comes into the lane goes out of this list.
+compiler = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+commit = "63ebda4768e28c014f1a3bc413b6e9e8dae391c7"
+takes = ["cave-desktop", "cave-rights"]
