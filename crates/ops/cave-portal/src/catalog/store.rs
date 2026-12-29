@@ -132,20 +132,20 @@ fn ci_eq(a: &str, b: &str) -> bool {
 
 /// Return true if `entity` matches all non-None fields in `filter`.
 fn entity_matches(entity: &Entity, filter: &EntityFilter) -> bool {
-    if let Some(ref kind) = filter.kind {
-        if !ci_eq(&entity.kind, kind) {
-            return false;
-        }
+    if let Some(ref kind) = filter.kind
+        && !ci_eq(&entity.kind, kind)
+    {
+        return false;
     }
-    if let Some(ref ns) = filter.namespace {
-        if !ci_eq(&entity.metadata.namespace, ns) {
-            return false;
-        }
+    if let Some(ref ns) = filter.namespace
+        && !ci_eq(&entity.metadata.namespace, ns)
+    {
+        return false;
     }
-    if let Some(ref name) = filter.name {
-        if !ci_eq(&entity.metadata.name, name) {
-            return false;
-        }
+    if let Some(ref name) = filter.name
+        && !ci_eq(&entity.metadata.name, name)
+    {
+        return false;
     }
     // All specified label key=value pairs must be present and equal.
     for (k, v) in &filter.labels {

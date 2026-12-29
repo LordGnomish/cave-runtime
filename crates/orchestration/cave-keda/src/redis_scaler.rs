@@ -6,16 +6,11 @@
 use crate::scaler::ScalerTrait;
 use std::time::Duration;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum RedisDataType {
+    #[default]
     List,
     Stream,
-}
-
-impl Default for RedisDataType {
-    fn default() -> Self {
-        RedisDataType::List
-    }
 }
 
 #[derive(Default, Debug, Clone)]

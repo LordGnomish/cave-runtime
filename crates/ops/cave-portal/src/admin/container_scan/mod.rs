@@ -56,10 +56,7 @@ pub fn list_records(
 
 /// Filter rows where `critical_cves >= threshold`. Mirrors Trivy's
 /// `--severity CRITICAL` flag.
-pub fn critical_only<'a>(
-    rows: &'a [ContainerScanResult],
-    threshold: u32,
-) -> Vec<&'a ContainerScanResult> {
+pub fn critical_only(rows: &[ContainerScanResult], threshold: u32) -> Vec<&ContainerScanResult> {
     rows.iter()
         .filter(|r| r.critical_cves >= threshold)
         .collect()

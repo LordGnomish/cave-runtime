@@ -121,7 +121,7 @@ impl VaultPlugin {
             .position(|e| e.tenant == tenant && e.mount == mount)
             .ok_or_else(|| VaultError::NotFound(mount.into()))?;
         self.engines.remove(idx);
-        self.entries.retain(|x| !(x.mount == mount));
+        self.entries.retain(|x| x.mount != mount);
         Ok(())
     }
 

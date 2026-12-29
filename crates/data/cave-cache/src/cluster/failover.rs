@@ -136,10 +136,10 @@ impl FailoverState {
         if matches!(self.phase, FailoverPhase::Promoted | FailoverPhase::Failed) {
             return;
         }
-        if let Some(start) = self.started_at {
-            if now.duration_since(start) >= timeout {
-                self.fail("failover timeout");
-            }
+        if let Some(start) = self.started_at
+            && now.duration_since(start) >= timeout
+        {
+            self.fail("failover timeout");
         }
     }
 

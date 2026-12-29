@@ -299,7 +299,7 @@ mod tests {
         let mut globex_labels = lbl(&[("__name__", "cpu"), ("instance", "g")]);
         inject_tenant_label(&mut acme_labels, "acme");
         inject_tenant_label(&mut globex_labels, "globex");
-        let all = vec![acme_labels.clone(), globex_labels.clone()];
+        let all = [acme_labels.clone(), globex_labels.clone()];
 
         let acme_filter =
             enforce_tenant_filter(vec![LabelMatcher::equal("__name__", "cpu")], "acme");

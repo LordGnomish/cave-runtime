@@ -65,15 +65,11 @@ pub struct Mutation {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+#[derive(Default)]
 pub enum ReinvocationPolicyType {
+    #[default]
     Never,
     IfNeeded,
-}
-
-impl Default for ReinvocationPolicyType {
-    fn default() -> Self {
-        ReinvocationPolicyType::Never
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

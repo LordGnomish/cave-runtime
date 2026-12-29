@@ -20,21 +20,11 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 
 /// VirtualMachineInstancetype — pins hardware sizing.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct VirtualMachineInstancetype {
     pub name: String,
     pub namespace: Option<String>,
     pub spec: InstancetypeSpec,
-}
-
-impl Default for VirtualMachineInstancetype {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            namespace: None,
-            spec: InstancetypeSpec::default(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -68,21 +58,11 @@ pub struct GpuRef {
 
 /// VirtualMachinePreference — soft hardware preferences. Applied as
 /// defaults the VM template can still override.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct VirtualMachinePreference {
     pub name: String,
     pub namespace: Option<String>,
     pub spec: PreferenceSpec,
-}
-
-impl Default for VirtualMachinePreference {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            namespace: None,
-            spec: PreferenceSpec::default(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -159,16 +139,16 @@ pub fn resolve_vmi_spec(
     let mut spec = vm.spec.template.spec.clone();
     let ns = vm.namespace.as_deref().unwrap_or("default");
 
-    if let Some(pref) = &vm.spec.preference {
-        if let Some(p) = store.get_preference(ns, &pref.name) {
-            apply_preference(&p.spec, &mut spec);
-        }
+    if let Some(pref) = &vm.spec.preference
+        && let Some(p) = store.get_preference(ns, &pref.name)
+    {
+        apply_preference(&p.spec, &mut spec);
     }
 
-    if let Some(it) = &vm.spec.instancetype {
-        if let Some(t) = store.get_instancetype(ns, &it.name) {
-            apply_instancetype(&t.spec, &mut spec);
-        }
+    if let Some(it) = &vm.spec.instancetype
+        && let Some(t) = store.get_instancetype(ns, &it.name)
+    {
+        apply_instancetype(&t.spec, &mut spec);
     }
 
     spec
@@ -201,7 +181,7 @@ fn apply_preference(p: &PreferenceSpec, spec: &mut VirtualMachineInstanceSpec) {
     let cpu = spec.domain.cpu.get_or_insert_with(DomainCpu::default);
     if let Some(topology) = p.preferred_cpu_topology {
         // Redistribute the existing core count across the preferred axis.
-        let total = cpu.cores.unwrap_or(1).max(1) as u32;
+        let total = cpu.cores.unwrap_or(1).max(1);
         match topology {
             PreferredCpuTopology::Cores => {
                 cpu.cores = Some(total);

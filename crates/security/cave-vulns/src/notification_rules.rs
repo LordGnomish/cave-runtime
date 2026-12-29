@@ -50,10 +50,10 @@ impl NotificationRule {
         if !self.event_kinds.is_empty() && !self.event_kinds.contains(&event.kind) {
             return false;
         }
-        if let Some(min) = &self.min_severity {
-            if event.severity.weight() < min.weight() {
-                return false;
-            }
+        if let Some(min) = &self.min_severity
+            && event.severity.weight() < min.weight()
+        {
+            return false;
         }
         if let Some(p) = &self.product_filter {
             match &event.product {

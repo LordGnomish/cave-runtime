@@ -116,10 +116,10 @@ impl ComponentIdentity {
     /// Two identities match if either purl matches exactly, or the
     /// (group, name, version) tuple matches. Mirrors upstream behaviour.
     pub fn matches(&self, other: &Self) -> bool {
-        if let (Some(a), Some(b)) = (&self.purl, &other.purl) {
-            if a == b {
-                return true;
-            }
+        if let (Some(a), Some(b)) = (&self.purl, &other.purl)
+            && a == b
+        {
+            return true;
         }
         self.group == other.group && self.name == other.name && self.version == other.version
     }

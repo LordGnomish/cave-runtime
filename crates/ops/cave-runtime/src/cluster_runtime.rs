@@ -118,10 +118,10 @@ impl ClusterRuntime {
         let apiserver_store = apiserver_persist::restore(&dd).await?;
         // On the disk before a port opens, so whatever is changed later is
         // changed after it. If that fails, the next start does it again.
-        if cluster_defaults::put_in(&apiserver_store, &dd, &manifest.cluster_name)? {
-            if let Err(e) = apiserver_persist::persist_snapshot(&dd, &apiserver_store).await {
-                warn!(error = %e, "apiserver snapshot failed after the first objects");
-            }
+        if cluster_defaults::put_in(&apiserver_store, &dd, &manifest.cluster_name)?
+            && let Err(e) = apiserver_persist::persist_snapshot(&dd, &apiserver_store).await
+        {
+            warn!(error = %e, "apiserver snapshot failed after the first objects");
         }
         let bootstrap_tokens = load_bootstrap_tokens(&dd).await.unwrap_or_else(|e| {
             warn!(
@@ -163,15 +163,15 @@ impl ClusterRuntime {
         // Collect member ids for the Raft cluster (includes local).
         let mut member_ids: Vec<u64> = vec![local_id];
         for p in &manifest.peers {
-            if let Some((id_str, addr)) = parse_peer_entry(p) {
-                if let Ok(id) = id_str.parse::<u64>() {
-                    peer_registry.add_peer(Peer {
-                        id,
-                        url: ensure_https(&addr),
-                    });
-                    if !member_ids.contains(&id) {
-                        member_ids.push(id);
-                    }
+            if let Some((id_str, addr)) = parse_peer_entry(p)
+                && let Ok(id) = id_str.parse::<u64>()
+            {
+                peer_registry.add_peer(Peer {
+                    id,
+                    url: ensure_https(&addr),
+                });
+                if !member_ids.contains(&id) {
+                    member_ids.push(id);
                 }
             }
         }

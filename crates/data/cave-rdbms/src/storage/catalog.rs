@@ -11,7 +11,7 @@ impl SystemCatalog {
     pub fn pg_tables(db: &Database) -> Vec<Vec<String>> {
         let mut rows = Vec::new();
         for (schema_name, schema) in &db.schemas {
-            for (table_name, _table) in &schema.tables {
+            for table_name in schema.tables.keys() {
                 rows.push(vec![
                     schema_name.clone(),
                     table_name.clone(),
@@ -28,7 +28,7 @@ impl SystemCatalog {
     pub fn information_schema_tables(db: &Database) -> Vec<Vec<String>> {
         let mut rows = Vec::new();
         for (schema_name, schema) in &db.schemas {
-            for (table_name, _table) in &schema.tables {
+            for table_name in schema.tables.keys() {
                 rows.push(vec![
                     "def".to_string(),        // table_catalog
                     schema_name.clone(),      // table_schema
@@ -84,7 +84,7 @@ mod tests {
         db.schemas.insert("public".to_string(), schema);
 
         let rows = SystemCatalog::pg_tables(&db);
-        assert!(rows.len() > 0);
+        assert!(!rows.is_empty());
         let found = rows.iter().any(|row| row[1] == "users");
         assert!(found);
     }
@@ -105,7 +105,7 @@ mod tests {
         db.schemas.insert("public".to_string(), schema);
 
         let rows = SystemCatalog::information_schema_tables(&db);
-        assert!(rows.len() > 0);
+        assert!(!rows.is_empty());
     }
 
     #[test]
@@ -124,6 +124,6 @@ mod tests {
         db.schemas.insert("public".to_string(), schema);
 
         let rows = SystemCatalog::information_schema_columns(&db);
-        assert!(rows.len() > 0);
+        assert!(!rows.is_empty());
     }
 }

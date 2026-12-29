@@ -174,19 +174,15 @@ pub struct Remote {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum RemotePolicy {
     /// Download content when syncing.
+    #[default]
     Immediate,
     /// Download content on demand.
     OnDemand,
     /// Download only metadata; stream content on demand.
     Streamed,
-}
-
-impl Default for RemotePolicy {
-    fn default() -> Self {
-        Self::Immediate
-    }
 }
 
 impl Remote {

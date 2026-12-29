@@ -239,7 +239,7 @@ fn indicator_error_rate_all_arms() {
 fn store_compute_stats_and_list_by_status() {
     let store = SloStore::new();
 
-    let mut mk = |status: SloStatus, sli: f64| {
+    let mk = |status: SloStatus, sli: f64| {
         let mut slo = make_slo(99.9, 30);
         slo.status = status;
         slo.current_sli = sli;

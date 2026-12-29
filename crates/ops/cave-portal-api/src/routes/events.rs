@@ -149,30 +149,30 @@ impl EventStore {
             .iter()
             .rev()
             .filter(|e| {
-                if let Some(t) = &q.tenant {
-                    if &e.tenant != t {
-                        return false;
-                    }
+                if let Some(t) = &q.tenant
+                    && &e.tenant != t
+                {
+                    return false;
                 }
-                if let Some(min) = q.min_level {
-                    if e.level.rank() < min.rank() {
-                        return false;
-                    }
+                if let Some(min) = q.min_level
+                    && e.level.rank() < min.rank()
+                {
+                    return false;
                 }
-                if let Some(src) = &q.source {
-                    if &e.source != src {
-                        return false;
-                    }
+                if let Some(src) = &q.source
+                    && &e.source != src
+                {
+                    return false;
                 }
-                if let Some(since) = q.since_id {
-                    if e.id <= since {
-                        return false;
-                    }
+                if let Some(since) = q.since_id
+                    && e.id <= since
+                {
+                    return false;
                 }
                 true
             })
-            .cloned()
             .take(limit)
+            .cloned()
             .collect();
         out.sort_by(|a, b| b.id.cmp(&a.id));
         Ok(out)

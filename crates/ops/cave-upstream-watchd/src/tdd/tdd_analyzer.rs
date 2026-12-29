@@ -69,8 +69,7 @@ pub fn analyze_tdd_compliance<I: GitInspector + ?Sized>(
         .map_err(TddError::Git)?;
 
     // 1. classify every commit
-    let classified: Vec<ClassifiedCommit> =
-        raw_commits.iter().map(|c| classify_commit(c)).collect();
+    let classified: Vec<ClassifiedCommit> = raw_commits.iter().map(classify_commit).collect();
 
     // 2. test_first — module-by-module ordering
     let mut violations = Vec::new();

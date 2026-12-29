@@ -360,11 +360,11 @@ pub fn parse_minimal(xml: &str) -> Result<Saml11Assertion, WsFedError> {
                     .rsplit(':')
                     .next()
                     .unwrap_or("");
-                if local == "Attribute" {
-                    if let Some(n) = current_attr_name.take() {
-                        a.attributes
-                            .insert(n, std::mem::take(&mut current_attr_values));
-                    }
+                if local == "Attribute"
+                    && let Some(n) = current_attr_name.take()
+                {
+                    a.attributes
+                        .insert(n, std::mem::take(&mut current_attr_values));
                 }
             }
             Event::DocType(_) => {

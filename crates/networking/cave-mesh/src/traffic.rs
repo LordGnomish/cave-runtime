@@ -132,10 +132,10 @@ impl TrafficManager {
                 return false;
             }
         }
-        if let Some(method_match) = &rule.method {
-            if !method_match.matches(&req.method) {
-                return false;
-            }
+        if let Some(method_match) = &rule.method
+            && !method_match.matches(&req.method)
+        {
+            return false;
         }
         if let Some(auth_match) = &rule.authority {
             let authority = req.authority.as_deref().unwrap_or("");
@@ -171,15 +171,15 @@ impl TrafficManager {
                 return false;
             }
         }
-        if let Some(ns) = &rule.source_namespace {
-            if req.source_namespace.as_deref() != Some(ns.as_str()) {
-                return false;
-            }
+        if let Some(ns) = &rule.source_namespace
+            && req.source_namespace.as_deref() != Some(ns.as_str())
+        {
+            return false;
         }
-        if let Some(gw) = &rule.gateways.first() {
-            if req.gateway.as_deref() != Some(gw.as_str()) {
-                return false;
-            }
+        if let Some(gw) = &rule.gateways.first()
+            && req.gateway.as_deref() != Some(gw.as_str())
+        {
+            return false;
         }
         if let Some(port) = rule.port {
             // Only enforce port if the request carries port context (optional)
@@ -298,15 +298,15 @@ impl TrafficManager {
     fn evaluate_fault(&self, fault: &HttpFaultInjection) -> Option<FaultEffect> {
         let pct = (Uuid::new_v4().as_u128() % 100) as f64;
         // Abort takes priority
-        if let Some(abort) = &fault.abort {
-            if pct < abort.percent {
-                return Some(FaultEffect::Abort(abort.http_status));
-            }
+        if let Some(abort) = &fault.abort
+            && pct < abort.percent
+        {
+            return Some(FaultEffect::Abort(abort.http_status));
         }
-        if let Some(delay) = &fault.delay {
-            if pct < delay.percent {
-                return Some(FaultEffect::Delay(delay.fixed_delay_ms));
-            }
+        if let Some(delay) = &fault.delay
+            && pct < delay.percent
+        {
+            return Some(FaultEffect::Delay(delay.fixed_delay_ms));
         }
         None
     }

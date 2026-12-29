@@ -219,7 +219,7 @@ impl<'a> Lexer<'a> {
                 self.advance();
                 // Skip line comments: // ...
                 if self.peek() == Some(b'/') {
-                    while self.peek().map_or(false, |b| b != b'\n') {
+                    while self.peek().is_some_and(|b| b != b'\n') {
                         self.advance();
                     }
                     self.skip_whitespace();
@@ -345,10 +345,7 @@ impl<'a> Lexer<'a> {
 
     fn read_number_or_duration(&mut self) -> Result<Token, LexError> {
         let start = self.pos;
-        while self
-            .peek()
-            .map_or(false, |b| b.is_ascii_digit() || b == b'.')
-        {
+        while self.peek().is_some_and(|b| b.is_ascii_digit() || b == b'.') {
             self.advance();
         }
         let num_str = std::str::from_utf8(&self.input[start..self.pos]).unwrap();
@@ -357,7 +354,7 @@ impl<'a> Lexer<'a> {
         let suffix_start = self.pos;
         while self
             .peek()
-            .map_or(false, |b| b.is_ascii_alphabetic() || b == b'\xc2')
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'\xc2')
         {
             self.advance();
         }
@@ -398,7 +395,7 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         while self
             .peek()
-            .map_or(false, |b| b.is_ascii_alphanumeric() || b == b'_')
+            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
         {
             self.advance();
         }

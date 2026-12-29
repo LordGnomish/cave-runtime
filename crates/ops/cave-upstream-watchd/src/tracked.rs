@@ -72,7 +72,7 @@ pub const HIGH_PRIORITY_MODULES: &[&str] = &[
 const OWN_REPO: &str = "LordGnomish/cave-runtime";
 
 fn priority_for(cave_module: &str) -> Priority {
-    if HIGH_PRIORITY_MODULES.iter().any(|m| *m == cave_module) {
+    if HIGH_PRIORITY_MODULES.contains(&cave_module) {
         Priority::High
     } else {
         Priority::Normal

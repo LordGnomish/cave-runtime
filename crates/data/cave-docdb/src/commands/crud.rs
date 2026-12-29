@@ -233,6 +233,42 @@ pub async fn delete(cmd_doc: &Document, engine: Arc<Engine>) -> Result<Document,
     Ok(resp)
 }
 
+pub async fn count(cmd_doc: &Document, engine: Arc<Engine>) -> Result<Document, String> {
+    let db_name = cmd_doc
+        .get("$db")
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_else(|| "test".to_string());
+
+    let col_name = cmd_doc
+        .keys()
+        .find(|k| !k.starts_with('$') && *k != "filter")
+        .cloned()
+        .unwrap_or_else(|| "collection".to_string());
+
+    let filter_spec = cmd_doc.get("filter");
+    let filter = filter_spec.as_ref().and_then(|f| {
+        if let Value::Object(obj) = f {
+            let mut doc = Document::new();
+            for (k, v) in obj {
+                doc.insert(k.clone(), v.clone());
+            }
+            Some(doc)
+        } else {
+            None
+        }
+    });
+
+    let db = engine.get_or_create_database(&db_name).await;
+    let col = db.get_or_create_collection(&col_name).await;
+
+    let count = col.count(filter.as_ref()).await?;
+
+    let mut resp = Document::new();
+    resp.insert("n".to_string(), Value::Number(count.into()));
+    resp.insert("ok".to_string(), Value::Number(1.into()));
+    Ok(resp)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,40 +359,4 @@ mod tests {
         let resp = delete(&del_cmd, engine.clone()).await.unwrap();
         assert_eq!(resp.get("deletedCount"), Some(&Value::Number(1.into())));
     }
-}
-
-pub async fn count(cmd_doc: &Document, engine: Arc<Engine>) -> Result<Document, String> {
-    let db_name = cmd_doc
-        .get("$db")
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or_else(|| "test".to_string());
-
-    let col_name = cmd_doc
-        .keys()
-        .find(|k| !k.starts_with('$') && *k != "filter")
-        .cloned()
-        .unwrap_or_else(|| "collection".to_string());
-
-    let filter_spec = cmd_doc.get("filter");
-    let filter = filter_spec.as_ref().and_then(|f| {
-        if let Value::Object(obj) = f {
-            let mut doc = Document::new();
-            for (k, v) in obj {
-                doc.insert(k.clone(), v.clone());
-            }
-            Some(doc)
-        } else {
-            None
-        }
-    });
-
-    let db = engine.get_or_create_database(&db_name).await;
-    let col = db.get_or_create_collection(&col_name).await;
-
-    let count = col.count(filter.as_ref()).await?;
-
-    let mut resp = Document::new();
-    resp.insert("n".to_string(), Value::Number(count.into()));
-    resp.insert("ok".to_string(), Value::Number(1.into()));
-    Ok(resp)
 }

@@ -109,13 +109,13 @@ impl TlsListenerConfig {
 
     /// Verify configuration values without contacting the disk.
     pub fn validate(&self) -> Result<(), TlsConfigError> {
-        if let Some(p) = self.plain_port {
-            if p == self.tls_port {
-                return Err(TlsConfigError::PortConflict {
-                    tls: self.tls_port,
-                    plain: p,
-                });
-            }
+        if let Some(p) = self.plain_port
+            && p == self.tls_port
+        {
+            return Err(TlsConfigError::PortConflict {
+                tls: self.tls_port,
+                plain: p,
+            });
         }
         for a in &self.alpn_protocols {
             if !KNOWN_ALPN.iter().any(|k| k == a) {

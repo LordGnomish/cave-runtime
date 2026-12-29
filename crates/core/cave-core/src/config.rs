@@ -126,7 +126,7 @@ pub struct DatabaseConfig {
     pub enable_rls: bool,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Clone, Default)]
 pub struct StorageConfig {
     /// Storage backend type
     #[serde(default)]
@@ -151,18 +151,6 @@ pub enum StorageBackend {
     Adls,
     /// Local filesystem (development only)
     Local,
-}
-
-impl Default for StorageConfig {
-    fn default() -> Self {
-        Self {
-            backend: StorageBackend::default(),
-            s3_endpoint: None,
-            s3_bucket: None,
-            azure_account: None,
-            azure_container: None,
-        }
-    }
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -234,10 +222,10 @@ impl CaveConfig {
             .map_err(|e| crate::CaveError::Config(format!("Failed to parse config: {e}")))?;
 
         // Environment variable overrides (CAVE_ prefix)
-        if let Ok(port) = std::env::var("CAVE_PORT") {
-            if let Ok(p) = port.parse() {
-                config.server.port = p;
-            }
+        if let Ok(port) = std::env::var("CAVE_PORT")
+            && let Ok(p) = port.parse()
+        {
+            config.server.port = p;
         }
         if let Ok(db_url) = std::env::var("CAVE_DATABASE_URL") {
             config.database.url = db_url;

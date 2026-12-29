@@ -527,10 +527,10 @@ async fn scim_patch_user(
         Err(error) => return error.into_response(),
     };
     // This can wait for another server, so nobody waits for the users then.
-    if !after.active {
-        if let Err(answer) = end_tokens(&state, &id).await {
-            return answer;
-        }
+    if !after.active
+        && let Err(answer) = end_tokens(&state, &id).await
+    {
+        return answer;
     }
     let mut users = state.users.write().await;
     let Some(user) = users.get_mut(&id) else {

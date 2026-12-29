@@ -21,16 +21,11 @@ pub struct SyncRequest {
     pub initiated_by: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum SyncStrategy {
+    #[default]
     Apply,
     Hook,
-}
-
-impl Default for SyncStrategy {
-    fn default() -> Self {
-        Self::Apply
-    }
 }
 
 /// Outcome of a single resource sync attempt.

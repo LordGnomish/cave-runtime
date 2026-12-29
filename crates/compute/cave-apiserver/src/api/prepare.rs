@@ -222,16 +222,15 @@ pub fn for_update(old: &Value, new: &mut Value, kind: &Kind) {
             let finalizers = at(old, &["spec", "finalizers"]).cloned();
             set(new, &["spec", "finalizers"], finalizers);
         }
-        "PersistentVolumeClaim" => {
+        "PersistentVolumeClaim"
             // The volume of a claim is chosen by the server, not by its owner.
-            if text(new, &["spec", "volumeName"]).is_empty() {
+            if text(new, &["spec", "volumeName"]).is_empty() => {
                 set(
                     new,
                     &["spec", "volumeName"],
                     at(old, &["spec", "volumeName"]).cloned(),
                 );
             }
-        }
         _ => {}
     }
 }

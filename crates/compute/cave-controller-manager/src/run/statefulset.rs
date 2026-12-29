@@ -519,10 +519,10 @@ impl Round<'_> {
             s.current_replicas = s.updated_replicas;
             s.current_revision = s.update_revision.clone();
         }
-        if s.ready_replicas != s.available_replicas {
-            if let Some(d) = next_available(pods.iter().map(|p| &**p), self.min_ready()) {
-                q.add_after(self.set.key(), d);
-            }
+        if s.ready_replicas != s.available_replicas
+            && let Some(d) = next_available(pods.iter().map(|p| &**p), self.min_ready())
+        {
+            q.add_after(self.set.key(), d);
         }
         if self.set.status.as_ref() == Some(&s) {
             return Ok(());

@@ -63,15 +63,11 @@ pub struct PodToleration {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+#[derive(Default)]
 pub enum TolerationOperator {
+    #[default]
     Equal,
     Exists,
-}
-
-impl Default for TolerationOperator {
-    fn default() -> Self {
-        TolerationOperator::Equal
-    }
 }
 
 /// One pod the controller is tracking.
@@ -106,10 +102,10 @@ pub enum EvictionAction {
 pub fn matches(t: &PodToleration, taint: &NodeTaint) -> bool {
     // Effect: when `t.effect = None` the toleration matches any
     // effect; otherwise must equal.
-    if let Some(e) = t.effect {
-        if e != taint.effect {
-            return false;
-        }
+    if let Some(e) = t.effect
+        && e != taint.effect
+    {
+        return false;
     }
     // Key: when `t.key = None` the toleration must use Exists and
     // match any key (the "tolerate everything" wildcard).

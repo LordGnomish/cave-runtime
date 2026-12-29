@@ -583,11 +583,11 @@ impl Round<'_> {
             self.keep_last_failures(&lost);
             self.lost = Some(lost);
         }
-        if self.end.is_none() {
-            if let Some(i) = self.met_success_policy() {
-                let m = format!("Matched rules at index {i}");
-                self.end = Some(new_condition(SUCCESS_MET, "True", "SuccessPolicy", &m));
-            }
+        if self.end.is_none()
+            && let Some(i) = self.met_success_policy()
+        {
+            let m = format!("Matched rules at index {i}");
+            self.end = Some(new_condition(SUCCESS_MET, "True", "SuccessPolicy", &m));
         }
     }
 

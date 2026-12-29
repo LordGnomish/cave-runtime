@@ -1240,8 +1240,8 @@ impl KvStore {
         let blob = serde_json::to_vec(&payload).unwrap_or_default();
         let checksum = sha256_hex(&blob);
         let meta = SnapshotMeta {
-            revision: revision,
-            compact_revision: compact_revision,
+            revision,
+            compact_revision,
             size_bytes: blob.len() as u64,
             checksum: checksum.clone(),
             member_count: members.len(),
@@ -1649,7 +1649,7 @@ impl KvStore {
             revision: meta.revision,
             total_bytes,
             sent_bytes: 0,
-            checksum: checksum,
+            checksum,
             chunks_sent: 0,
             completed: total_bytes == 0,
         };
@@ -3449,7 +3449,7 @@ mod tests {
 
         // All 100 events should be received (broadcast channel is 4096)
         let mut received = 0;
-        while let Ok(_) = rx.try_recv() {
+        while rx.try_recv().is_ok() {
             received += 1;
         }
         assert_eq!(received, 100, "expected 100 watch events, got {}", received);
@@ -5025,7 +5025,7 @@ mod tests {
         store.compact_v2(r1).unwrap();
         let resp = store
             .range(&RangeRequest {
-                key: key,
+                key,
                 range_end: None,
                 limit: None,
                 revision: Some(r1),
@@ -5062,7 +5062,7 @@ mod tests {
         // Reading at r1 (== compacted) is still permitted.
         let resp = store
             .range(&RangeRequest {
-                key: key,
+                key,
                 range_end: None,
                 limit: None,
                 revision: Some(r1),

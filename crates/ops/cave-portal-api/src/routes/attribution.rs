@@ -386,11 +386,9 @@ pub fn compute(
         all_records.append(&mut recs);
     }
 
-    if include_pipeline {
-        if let Some(pp_root) = &config.pipeline_platform_root {
-            let mut recs = collect_commits(pp_root, days)?;
-            all_records.append(&mut recs);
-        }
+    if include_pipeline && let Some(pp_root) = &config.pipeline_platform_root {
+        let mut recs = collect_commits(pp_root, days)?;
+        all_records.append(&mut recs);
     }
 
     let (by_commits, by_loc_net, by_files, timestamps) = aggregate(&all_records);

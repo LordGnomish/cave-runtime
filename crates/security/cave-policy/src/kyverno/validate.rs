@@ -21,10 +21,10 @@ pub fn validate_rule(
     };
 
     // Evaluate preconditions
-    if let Some(preconditions) = &rule.preconditions {
-        if !eval_conditions(preconditions, resource, context)? {
-            return Ok(None); // Preconditions not met — skip rule
-        }
+    if let Some(preconditions) = &rule.preconditions
+        && !eval_conditions(preconditions, resource, context)?
+    {
+        return Ok(None); // Preconditions not met — skip rule
     }
 
     // CEL validation
@@ -168,10 +168,10 @@ fn validate_foreach(
         }
 
         // Deny
-        if let Some(deny) = &foreach.deny {
-            if let Some(v) = validate_deny(deny, target, context, rule_name, None)? {
-                return Ok(Some(v));
-            }
+        if let Some(deny) = &foreach.deny
+            && let Some(v) = validate_deny(deny, target, context, rule_name, None)?
+        {
+            return Ok(Some(v));
         }
     }
     Ok(None)
@@ -349,7 +349,7 @@ fn eval_condition(
             let vns = compare_to
                 .as_ref()
                 .and_then(|v| v.as_str())
-                .and_then(|s| parse_duration_ns(s))
+                .and_then(parse_duration_ns)
                 .unwrap_or(0);
             Ok(match &cond.operator {
                 ConditionOperator::DurationGreaterThan => kns > vns,
@@ -366,7 +366,7 @@ fn eval_condition(
 fn eval_condition_value(
     v: &Value,
     resource: &Value,
-    context: &Value,
+    _context: &Value,
 ) -> Result<Value, PolicyError> {
     match v {
         Value::String(s) => {

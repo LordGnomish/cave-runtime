@@ -123,10 +123,7 @@ fn load_tls_config(cert_path: &str, key_path: &str) -> DnsResult<ServerConfig> {
         .with_safe_default_protocol_versions()
         .map_err(|e| DnsError::Tls(e.to_string()))?
         .with_no_client_auth()
-        .with_single_cert(
-            certs_der,
-            rustls::pki_types::PrivateKeyDer::Pkcs8(key.into()),
-        )
+        .with_single_cert(certs_der, rustls::pki_types::PrivateKeyDer::Pkcs8(key))
         .map_err(|e| DnsError::Tls(e.to_string()))?;
 
     Ok(config)

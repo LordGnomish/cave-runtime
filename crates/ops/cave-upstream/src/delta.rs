@@ -184,10 +184,10 @@ fn build_headers(cfg: &PollConfig<'_>, st: &ProjectState) -> anyhow::Result<Head
         if let Ok(v) = HeaderValue::from_str(etag) {
             h.insert(IF_NONE_MATCH, v);
         }
-    } else if let Some(lm) = &st.last_modified {
-        if let Ok(v) = HeaderValue::from_str(lm) {
-            h.insert(IF_MODIFIED_SINCE, v);
-        }
+    } else if let Some(lm) = &st.last_modified
+        && let Ok(v) = HeaderValue::from_str(lm)
+    {
+        h.insert(IF_MODIFIED_SINCE, v);
     }
     Ok(h)
 }
@@ -296,6 +296,28 @@ pub async fn detect_release_delta(
         release_body: release.body,
         surface_diff,
     }))
+}
+
+// PollOutcome needs Debug for panic-formatting in test failures, but we
+// don't want it derivable on the public type because it gets noisy in
+// tracing output. Provide a manual impl gated to tests.
+#[cfg(test)]
+impl std::fmt::Debug for PollOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PollOutcome::NewRelease(d) => write!(
+                f,
+                "NewRelease({} -> {})",
+                d.old_tag.as_deref().unwrap_or("∅"),
+                d.new_tag
+            ),
+            PollOutcome::Unchanged => write!(f, "Unchanged"),
+            PollOutcome::NoReleases => write!(f, "NoReleases"),
+            PollOutcome::RateLimited { reset_at } => {
+                write!(f, "RateLimited(reset_at={reset_at:?})")
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -494,27 +516,5 @@ mod tests {
             other => panic!("expected NewRelease, got {other:?}"),
         }
         assert_eq!(st.last_known_tag.as_deref(), Some("v3.6.0"));
-    }
-}
-
-// PollOutcome needs Debug for panic-formatting in test failures, but we
-// don't want it derivable on the public type because it gets noisy in
-// tracing output. Provide a manual impl gated to tests.
-#[cfg(test)]
-impl std::fmt::Debug for PollOutcome {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            PollOutcome::NewRelease(d) => write!(
-                f,
-                "NewRelease({} -> {})",
-                d.old_tag.as_deref().unwrap_or("∅"),
-                d.new_tag
-            ),
-            PollOutcome::Unchanged => write!(f, "Unchanged"),
-            PollOutcome::NoReleases => write!(f, "NoReleases"),
-            PollOutcome::RateLimited { reset_at } => {
-                write!(f, "RateLimited(reset_at={reset_at:?})")
-            }
-        }
     }
 }

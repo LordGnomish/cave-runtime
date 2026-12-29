@@ -110,10 +110,10 @@ fn take_tokens(ctx: &mut PluginCtx, settings: &Settings) -> BTreeSet<String> {
     let name = settings.auth_header_name.to_ascii_lowercase();
     let header = ctx.headers.get(&name);
     let words = header.and_then(|value| value.trim().split_once(char::is_whitespace));
-    if let Some((scheme, token)) = words {
-        if scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("token") {
-            tokens.insert(token.trim().to_owned());
-        }
+    if let Some((scheme, token)) = words
+        && (scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("token"))
+    {
+        tokens.insert(token.trim().to_owned());
     }
     let pairs = url::form_urlencoded::parse(ctx.query.as_bytes()).into_owned();
     let (own, rest): (Vec<_>, Vec<_>) = pairs.partition(|(name, _)| name == "access_token");

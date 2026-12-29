@@ -42,96 +42,91 @@ pub async fn aggregate(cmd_doc: &Document, engine: Arc<Engine>) -> Result<Docume
     let mut results = all_docs;
 
     for stage in pipeline {
-        if let Some(stage_obj) = stage.as_object() {
-            if let Some((stage_name, stage_spec)) = stage_obj.iter().next() {
-                results = match stage_name.as_str() {
-                    "$match" => {
-                        if let Some(filter_obj) = stage_spec.as_object() {
-                            let mut filter = Document::new();
-                            for (k, v) in filter_obj {
-                                filter.insert(k.clone(), v.clone());
-                            }
-                            results
-                                .into_iter()
-                                .filter(|doc| matches_query(doc, &filter))
-                                .collect()
-                        } else {
-                            results
+        if let Some(stage_obj) = stage.as_object()
+            && let Some((stage_name, stage_spec)) = stage_obj.iter().next()
+        {
+            results = match stage_name.as_str() {
+                "$match" => {
+                    if let Some(filter_obj) = stage_spec.as_object() {
+                        let mut filter = Document::new();
+                        for (k, v) in filter_obj {
+                            filter.insert(k.clone(), v.clone());
                         }
+                        results
+                            .into_iter()
+                            .filter(|doc| matches_query(doc, &filter))
+                            .collect()
+                    } else {
+                        results
                     }
-                    "$project" => {
-                        if let Some(proj_obj) = stage_spec.as_object() {
-                            let mut proj = Document::new();
-                            for (k, v) in proj_obj {
-                                proj.insert(k.clone(), v.clone());
-                            }
-                            results
-                                .into_iter()
-                                .map(|doc| {
-                                    let mut result = Document::new();
-                                    for (key, value) in &proj {
-                                        if let Some(num) = value.as_i64() {
-                                            if num == 1 {
-                                                if let Some(v) = doc.get(key) {
-                                                    result.insert(key.clone(), v.clone());
-                                                }
-                                            }
-                                        }
-                                    }
-                                    result
-                                })
-                                .collect()
-                        } else {
-                            results
+                }
+                "$project" => {
+                    if let Some(proj_obj) = stage_spec.as_object() {
+                        let mut proj = Document::new();
+                        for (k, v) in proj_obj {
+                            proj.insert(k.clone(), v.clone());
                         }
-                    }
-                    "$limit" => {
-                        if let Some(limit) = stage_spec.as_i64() {
-                            results.into_iter().take(limit as usize).collect()
-                        } else {
-                            results
-                        }
-                    }
-                    "$skip" => {
-                        if let Some(skip) = stage_spec.as_i64() {
-                            results.into_iter().skip(skip as usize).collect()
-                        } else {
-                            results
-                        }
-                    }
-                    "$sort" => {
-                        if let Some(sort_obj) = stage_spec.as_object() {
-                            results.sort_by(|a, b| {
-                                for (key, direction) in sort_obj {
-                                    let dir = if let Some(d) = direction.as_i64() {
-                                        d
-                                    } else {
-                                        1
-                                    };
-                                    let av = a.get(key);
-                                    let bv = b.get(key);
-                                    let cmp = compare_values(av, bv);
-                                    if cmp != std::cmp::Ordering::Equal {
-                                        return if dir > 0 { cmp } else { cmp.reverse() };
+                        results
+                            .into_iter()
+                            .map(|doc| {
+                                let mut result = Document::new();
+                                for (key, value) in &proj {
+                                    if let Some(num) = value.as_i64()
+                                        && num == 1
+                                        && let Some(v) = doc.get(key)
+                                    {
+                                        result.insert(key.clone(), v.clone());
                                     }
                                 }
-                                std::cmp::Ordering::Equal
-                            });
-                            results
-                        } else {
-                            results
-                        }
+                                result
+                            })
+                            .collect()
+                    } else {
+                        results
                     }
-                    "$group" => {
-                        if let Some(group_obj) = stage_spec.as_object() {
-                            group_stage(&results, group_obj)
-                        } else {
-                            results
-                        }
+                }
+                "$limit" => {
+                    if let Some(limit) = stage_spec.as_i64() {
+                        results.into_iter().take(limit as usize).collect()
+                    } else {
+                        results
                     }
-                    _ => results,
-                };
-            }
+                }
+                "$skip" => {
+                    if let Some(skip) = stage_spec.as_i64() {
+                        results.into_iter().skip(skip as usize).collect()
+                    } else {
+                        results
+                    }
+                }
+                "$sort" => {
+                    if let Some(sort_obj) = stage_spec.as_object() {
+                        results.sort_by(|a, b| {
+                            for (key, direction) in sort_obj {
+                                let dir = direction.as_i64().unwrap_or(1);
+                                let av = a.get(key);
+                                let bv = b.get(key);
+                                let cmp = compare_values(av, bv);
+                                if cmp != std::cmp::Ordering::Equal {
+                                    return if dir > 0 { cmp } else { cmp.reverse() };
+                                }
+                            }
+                            std::cmp::Ordering::Equal
+                        });
+                        results
+                    } else {
+                        results
+                    }
+                }
+                "$group" => {
+                    if let Some(group_obj) = stage_spec.as_object() {
+                        group_stage(&results, group_obj)
+                    } else {
+                        results
+                    }
+                }
+                _ => results,
+            };
         }
     }
 
@@ -173,7 +168,7 @@ fn group_stage(results: &[Document], group_spec: &serde_json::Map<String, Value>
             "all".to_string()
         };
 
-        groups.entry(key).or_insert_with(Vec::new).push(doc.clone());
+        groups.entry(key).or_default().push(doc.clone());
     }
 
     let mut grouped_results = Vec::new();
@@ -187,29 +182,26 @@ fn group_stage(results: &[Document], group_spec: &serde_json::Map<String, Value>
                 continue;
             }
 
-            if let Some(spec_obj) = spec.as_object() {
-                if let Some((op, op_field)) = spec_obj.iter().next() {
-                    match op.as_str() {
-                        "$sum" => {
-                            if let Some(field_name) = op_field.as_str() {
-                                let field_name = field_name.trim_start_matches('$');
-                                let sum: i64 = docs
-                                    .iter()
-                                    .filter_map(|d| d.get(field_name).and_then(|v| v.as_i64()))
-                                    .sum();
-                                result.insert(field.clone(), Value::Number(sum.into()));
-                            } else if op_field.as_i64() == Some(1) {
-                                result.insert(
-                                    field.clone(),
-                                    Value::Number((docs.len() as i64).into()),
-                                );
-                            }
-                        }
-                        "$count" => {
+            if let Some(spec_obj) = spec.as_object()
+                && let Some((op, op_field)) = spec_obj.iter().next()
+            {
+                match op.as_str() {
+                    "$sum" => {
+                        if let Some(field_name) = op_field.as_str() {
+                            let field_name = field_name.trim_start_matches('$');
+                            let sum: i64 = docs
+                                .iter()
+                                .filter_map(|d| d.get(field_name).and_then(|v| v.as_i64()))
+                                .sum();
+                            result.insert(field.clone(), Value::Number(sum.into()));
+                        } else if op_field.as_i64() == Some(1) {
                             result.insert(field.clone(), Value::Number((docs.len() as i64).into()));
                         }
-                        _ => {}
                     }
+                    "$count" => {
+                        result.insert(field.clone(), Value::Number((docs.len() as i64).into()));
+                    }
+                    _ => {}
                 }
             }
         }
@@ -218,6 +210,23 @@ fn group_stage(results: &[Document], group_spec: &serde_json::Map<String, Value>
     }
 
     grouped_results
+}
+
+fn compare_values(a: Option<&Value>, b: Option<&Value>) -> std::cmp::Ordering {
+    match (a, b) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (Some(av), Some(bv)) => {
+            if let (Some(an), Some(bn)) = (av.as_i64(), bv.as_i64()) {
+                an.cmp(&bn)
+            } else if let (Some(as_), Some(bs)) = (av.as_str(), bv.as_str()) {
+                as_.cmp(bs)
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -309,22 +318,5 @@ mod tests {
         let cursor = resp.get("cursor").and_then(|v| v.as_object()).unwrap();
         let batch = cursor.get("firstBatch").and_then(|v| v.as_array()).unwrap();
         assert_eq!(batch.len(), 2); // two departments
-    }
-}
-
-fn compare_values(a: Option<&Value>, b: Option<&Value>) -> std::cmp::Ordering {
-    match (a, b) {
-        (None, None) => std::cmp::Ordering::Equal,
-        (None, Some(_)) => std::cmp::Ordering::Less,
-        (Some(_), None) => std::cmp::Ordering::Greater,
-        (Some(av), Some(bv)) => {
-            if let (Some(an), Some(bn)) = (av.as_i64(), bv.as_i64()) {
-                an.cmp(&bn)
-            } else if let (Some(as_), Some(bs)) = (av.as_str(), bv.as_str()) {
-                as_.cmp(bs)
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        }
     }
 }

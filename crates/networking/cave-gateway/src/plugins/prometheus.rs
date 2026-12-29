@@ -108,7 +108,7 @@ impl GatewayPlugin for PrometheusPlugin {
         "prometheus"
     }
 
-    async fn log(&self, ctx: &PluginCtx, config: &Value) {
+    async fn log(&self, ctx: &PluginCtx, _config: &Value) {
         let labels = RequestLabels {
             method: ctx.method.clone(),
             status: ctx.response_status.unwrap_or(0).to_string(),

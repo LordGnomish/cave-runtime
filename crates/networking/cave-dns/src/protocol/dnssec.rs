@@ -32,20 +32,15 @@ pub fn validate_denial_of_existence(nsec: &Record) -> DnsResult<()> {
 }
 
 /// DNSSEC signing mode for a zone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SigningMode {
     /// Zone is not signed.
+    #[default]
     Unsigned,
     /// Zone is signed; new records get RRSIG on-the-fly.
     Online,
     /// Zone is pre-signed; RRSIGs are stored alongside records.
     Offline,
-}
-
-impl Default for SigningMode {
-    fn default() -> Self {
-        Self::Unsigned
-    }
 }
 
 /// DNSSEC configuration for a zone.

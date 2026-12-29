@@ -79,12 +79,11 @@ impl GatewayPlugin for ProxyCachePlugin {
         }
 
         // Check Cache-Control: no-cache
-        if config["cache_control"].as_bool().unwrap_or(true) {
-            if let Some(cc) = ctx.headers.get("cache-control") {
-                if cc.contains("no-cache") || cc.contains("no-store") {
-                    return PluginResult::Continue;
-                }
-            }
+        if config["cache_control"].as_bool().unwrap_or(true)
+            && let Some(cc) = ctx.headers.get("cache-control")
+            && (cc.contains("no-cache") || cc.contains("no-store"))
+        {
+            return PluginResult::Continue;
         }
 
         let vary_headers: Vec<&str> = config["vary_headers"]
@@ -94,32 +93,32 @@ impl GatewayPlugin for ProxyCachePlugin {
 
         let key = Self::cache_key(ctx, &vary_headers);
 
-        if let Ok(mut cache) = self.cache.lock() {
-            if let Some(entry) = cache.get(&key) {
-                if entry.expires > Instant::now() {
-                    // Cache hit — short-circuit
-                    ctx.response_status = Some(entry.status);
-                    ctx.response_headers = entry.headers.clone();
-                    ctx.response_body = entry.body.clone();
-                    ctx.response_headers
-                        .insert("X-Cache-Status".to_string(), "Hit".to_string());
+        if let Ok(mut cache) = self.cache.lock()
+            && let Some(entry) = cache.get(&key)
+        {
+            if entry.expires > Instant::now() {
+                // Cache hit — short-circuit
+                ctx.response_status = Some(entry.status);
+                ctx.response_headers = entry.headers.clone();
+                ctx.response_body = entry.body.clone();
+                ctx.response_headers
+                    .insert("X-Cache-Status".to_string(), "Hit".to_string());
 
-                    let mut resp = axum::response::Response::builder().status(entry.status);
-                    for (k, v) in &entry.headers {
-                        resp = resp.header(k, v);
-                    }
-                    resp = resp.header("X-Cache-Status", "Hit");
-
-                    return PluginResult::Halt(
-                        resp.body(axum::body::Body::from(entry.body.clone()))
-                            .unwrap_or_else(|_| {
-                                use axum::response::IntoResponse;
-                                axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
-                            }),
-                    );
-                } else {
-                    cache.pop(&key);
+                let mut resp = axum::response::Response::builder().status(entry.status);
+                for (k, v) in &entry.headers {
+                    resp = resp.header(k, v);
                 }
+                resp = resp.header("X-Cache-Status", "Hit");
+
+                return PluginResult::Halt(
+                    resp.body(axum::body::Body::from(entry.body.clone()))
+                        .unwrap_or_else(|_| {
+                            use axum::response::IntoResponse;
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                        }),
+                );
+            } else {
+                cache.pop(&key);
             }
         }
 
@@ -140,10 +139,10 @@ impl GatewayPlugin for ProxyCachePlugin {
         }
 
         // Respect upstream Cache-Control
-        if let Some(cc) = ctx.response_headers.get("cache-control") {
-            if cc.contains("no-store") || cc.contains("private") {
-                return;
-            }
+        if let Some(cc) = ctx.response_headers.get("cache-control")
+            && (cc.contains("no-store") || cc.contains("private"))
+        {
+            return;
         }
 
         let ttl_secs = config["cache_ttl"].as_u64().unwrap_or(300);

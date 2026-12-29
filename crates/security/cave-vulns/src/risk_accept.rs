@@ -83,7 +83,7 @@ impl RiskAcceptance {
     }
 
     pub fn is_expired(&self, now: DateTime<Utc>) -> bool {
-        self.expiration_date.map_or(false, |d| now > d)
+        self.expiration_date.is_some_and(|d| now > d)
     }
 
     /// Days until expiration. Negative when expired. None when no

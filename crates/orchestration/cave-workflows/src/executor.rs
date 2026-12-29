@@ -293,16 +293,16 @@ pub fn apply_parameter_defaults(declared: &[Parameter], supplied: &mut Vec<Param
     let supplied_names: std::collections::HashSet<_> =
         supplied.iter().map(|p| p.name.clone()).collect();
     for d in declared {
-        if !supplied_names.contains(&d.name) {
-            if let Some(def) = &d.default {
-                supplied.push(Parameter {
-                    name: d.name.clone(),
-                    value: Some(def.clone()),
-                    default: Some(def.clone()),
-                    value_from: None,
-                    description: d.description.clone(),
-                });
-            }
+        if !supplied_names.contains(&d.name)
+            && let Some(def) = &d.default
+        {
+            supplied.push(Parameter {
+                name: d.name.clone(),
+                value: Some(def.clone()),
+                default: Some(def.clone()),
+                value_from: None,
+                description: d.description.clone(),
+            });
         }
     }
 }

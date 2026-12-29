@@ -54,7 +54,7 @@ fn eq_below_lower_bound_is_pruned() {
     let df = file_with_i64_bounds(1, 100, 10, 20);
     let pred = Predicate::eq(Term::ref_col("c"), Term::lit(5));
     let ev = InclusiveMetricsEvaluator::new(&pred, 1);
-    assert_eq!(ev.eval(&df), false, "5 < lower(10) → file must be pruned");
+    assert!(!ev.eval(&df), "5 < lower(10) → file must be pruned");
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn eq_inside_bounds_is_kept() {
     let df = file_with_i64_bounds(1, 100, 10, 20);
     let pred = Predicate::eq(Term::ref_col("c"), Term::lit(15));
     let ev = InclusiveMetricsEvaluator::new(&pred, 1);
-    assert_eq!(ev.eval(&df), true, "15 ∈ [10,20] → file must be scanned");
+    assert!(ev.eval(&df), "15 ∈ [10,20] → file must be scanned");
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn eq_above_upper_bound_is_pruned() {
     let df = file_with_i64_bounds(1, 100, 10, 20);
     let pred = Predicate::eq(Term::ref_col("c"), Term::lit(99));
     let ev = InclusiveMetricsEvaluator::new(&pred, 1);
-    assert_eq!(ev.eval(&df), false, "99 > upper(20) → file must be pruned");
+    assert!(!ev.eval(&df), "99 > upper(20) → file must be pruned");
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn less_than_lower_is_pruned() {
     let df = file_with_i64_bounds(1, 100, 10, 20);
     let pred = Predicate::lt(Term::ref_col("c"), Term::lit(10));
     let ev = InclusiveMetricsEvaluator::new(&pred, 1);
-    assert_eq!(ev.eval(&df), false, "lt(10) vs lower 10 → cannot match");
+    assert!(!ev.eval(&df), "lt(10) vs lower 10 → cannot match");
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn less_than_above_lower_is_kept() {
     let df = file_with_i64_bounds(1, 100, 10, 20);
     let pred = Predicate::lt(Term::ref_col("c"), Term::lit(15));
     let ev = InclusiveMetricsEvaluator::new(&pred, 1);
-    assert_eq!(ev.eval(&df), true, "lt(15) vs lower 10 → might match");
+    assert!(ev.eval(&df), "lt(15) vs lower 10 → might match");
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn greater_than_upper_is_pruned() {
     let df = file_with_i64_bounds(1, 100, 10, 20);
     let pred = Predicate::gt(Term::ref_col("c"), Term::lit(20));
     let ev = InclusiveMetricsEvaluator::new(&pred, 1);
-    assert_eq!(ev.eval(&df), false, "gt(20) vs upper 20 → cannot match");
+    assert!(!ev.eval(&df), "gt(20) vs upper 20 → cannot match");
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn all_null_column_prunes_eq() {
     df.null_value_counts.insert(1, 100); // every row null
     let pred = Predicate::eq(Term::ref_col("c"), Term::lit(15));
     let ev = InclusiveMetricsEvaluator::new(&pred, 1);
-    assert_eq!(ev.eval(&df), false, "all-null column → eq cannot match");
+    assert!(!ev.eval(&df), "all-null column → eq cannot match");
 }
 
 #[test]
@@ -113,7 +113,7 @@ fn is_null_with_no_nulls_is_pruned() {
     let df = file_with_i64_bounds(1, 100, 10, 20); // null_count = 0
     let pred = Predicate::is_null(Term::ref_col("c"));
     let ev = InclusiveMetricsEvaluator::new(&pred, 1);
-    assert_eq!(ev.eval(&df), false, "is_null but 0 nulls → cannot match");
+    assert!(!ev.eval(&df), "is_null but 0 nulls → cannot match");
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn is_null_with_nulls_is_kept() {
     df.null_value_counts.insert(1, 3);
     let pred = Predicate::is_null(Term::ref_col("c"));
     let ev = InclusiveMetricsEvaluator::new(&pred, 1);
-    assert_eq!(ev.eval(&df), true, "is_null with 3 nulls → might match");
+    assert!(ev.eval(&df), "is_null with 3 nulls → might match");
 }
 
 #[test]
@@ -131,11 +131,7 @@ fn is_not_null_all_null_is_pruned() {
     df.null_value_counts.insert(1, 100);
     let pred = Predicate::is_not_null(Term::ref_col("c"));
     let ev = InclusiveMetricsEvaluator::new(&pred, 1);
-    assert_eq!(
-        ev.eval(&df),
-        false,
-        "is_not_null on all-null → cannot match"
-    );
+    assert!(!ev.eval(&df), "is_not_null on all-null → cannot match");
 }
 
 #[test]
@@ -145,7 +141,7 @@ fn and_prunes_when_either_side_cannot_match() {
     let pred = Predicate::eq(Term::ref_col("c"), Term::lit(5))
         .and(Predicate::eq(Term::ref_col("c"), Term::lit(15)));
     let ev = InclusiveMetricsEvaluator::new(&pred, 1);
-    assert_eq!(ev.eval(&df), false, "AND with one impossible side → pruned");
+    assert!(!ev.eval(&df), "AND with one impossible side → pruned");
 }
 
 #[test]
@@ -154,7 +150,7 @@ fn or_keeps_when_one_side_might_match() {
     let pred = Predicate::eq(Term::ref_col("c"), Term::lit(5))
         .or(Predicate::eq(Term::ref_col("c"), Term::lit(15)));
     let ev = InclusiveMetricsEvaluator::new(&pred, 1);
-    assert_eq!(ev.eval(&df), true, "OR with one possible side → kept");
+    assert!(ev.eval(&df), "OR with one possible side → kept");
 }
 
 #[test]
@@ -164,9 +160,5 @@ fn unknown_column_is_kept_conservatively() {
     let pred = Predicate::eq(Term::ref_col("other"), Term::lit(5));
     // field id 2 has no bounds in the file
     let ev = InclusiveMetricsEvaluator::new(&pred, 2);
-    assert_eq!(
-        ev.eval(&df),
-        true,
-        "no stats for column → conservatively kept"
-    );
+    assert!(ev.eval(&df), "no stats for column → conservatively kept");
 }

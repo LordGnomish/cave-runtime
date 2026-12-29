@@ -200,20 +200,20 @@ impl GroupingEngine {
 
         // 2. If it's an "OK" alert and the channel allows source-based resolving,
         //    re-attach to the latest resolved group with this distinction.
-        if self.allow_source_based_resolving && alert.is_resolve_signal {
-            if let Some(g) = self
+        if self.allow_source_based_resolving
+            && alert.is_resolve_signal
+            && let Some(g) = self
                 .groups
                 .iter()
                 .filter(|g| {
                     g.resolved && g.channel == alert.channel && g.distinction == distinction
                 })
                 .max_by_key(|g| g.seq)
-            {
-                return GroupingResult {
-                    group_id: g.id,
-                    group_created: false,
-                };
-            }
+        {
+            return GroupingResult {
+                group_id: g.id,
+                group_created: false,
+            };
         }
 
         // 3. Otherwise open a brand new group.

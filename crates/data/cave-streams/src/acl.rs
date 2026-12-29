@@ -124,30 +124,35 @@ pub struct AclFilter {
 
 impl AclFilter {
     pub fn matches(&self, acl: &AclBinding) -> bool {
-        if let Some(ref rt) = self.resource_type {
-            if rt != &ResourceType::Any && rt != &acl.resource_type {
-                return false;
-            }
+        if let Some(ref rt) = self.resource_type
+            && rt != &ResourceType::Any
+            && rt != &acl.resource_type
+        {
+            return false;
         }
-        if let Some(ref rn) = self.resource_name {
-            if !rn.is_empty() && rn != &acl.resource_name {
-                return false;
-            }
+        if let Some(ref rn) = self.resource_name
+            && !rn.is_empty()
+            && rn != &acl.resource_name
+        {
+            return false;
         }
-        if let Some(ref principal) = self.principal {
-            if !principal.is_empty() && principal != &acl.principal {
-                return false;
-            }
+        if let Some(ref principal) = self.principal
+            && !principal.is_empty()
+            && principal != &acl.principal
+        {
+            return false;
         }
-        if let Some(ref op) = self.operation {
-            if op != &Operation::Any && op != &acl.operation {
-                return false;
-            }
+        if let Some(ref op) = self.operation
+            && op != &Operation::Any
+            && op != &acl.operation
+        {
+            return false;
         }
-        if let Some(ref perm) = self.permission {
-            if perm != &PermissionType::Any && perm != &acl.permission {
-                return false;
-            }
+        if let Some(ref perm) = self.permission
+            && perm != &PermissionType::Any
+            && perm != &acl.permission
+        {
+            return false;
         }
         true
     }
@@ -158,6 +163,12 @@ impl AclFilter {
 pub struct AclStore {
     /// key = "{resource_type}/{resource_name}" → bindings
     acls: DashMap<String, Vec<AclBinding>>,
+}
+
+impl Default for AclStore {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AclStore {

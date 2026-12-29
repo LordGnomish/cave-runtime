@@ -204,8 +204,7 @@ fn nrurl_matches(pattern: &str, url: &str) -> bool {
         return true;
     }
     if let Some(prefix) = pattern.strip_suffix("/*") {
-        if url.starts_with(prefix) {
-            let rest = &url[prefix.len()..];
+        if let Some(rest) = url.strip_prefix(prefix) {
             return rest.starts_with('/') && !rest[1..].contains('/');
         }
     }

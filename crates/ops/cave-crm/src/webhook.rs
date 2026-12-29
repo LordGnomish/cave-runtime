@@ -161,7 +161,7 @@ pub fn sign(body: &str, secret: &str) -> String {
     let inner_digest = inner.finalize();
     let mut outer = Sha256::new();
     outer.update(&o_key_pad);
-    outer.update(&inner_digest);
+    outer.update(inner_digest);
     let final_digest = outer.finalize();
     final_digest.iter().map(|b| format!("{:02x}", b)).collect()
 }

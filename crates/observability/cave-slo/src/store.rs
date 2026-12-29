@@ -38,8 +38,8 @@ impl SloStore {
     /// Update an existing SLO. Returns `true` if the ID existed.
     pub fn update(&self, slo: SLO) -> bool {
         let mut map = self.slos.write().unwrap();
-        if map.contains_key(&slo.id) {
-            map.insert(slo.id, slo);
+        if let std::collections::hash_map::Entry::Occupied(mut e) = map.entry(slo.id) {
+            e.insert(slo);
             true
         } else {
             false

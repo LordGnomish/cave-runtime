@@ -168,7 +168,7 @@ impl PortForwardRequest {
         if self.ports.is_empty() {
             return Err("at least one port required".into());
         }
-        if self.ports.iter().any(|p| *p == 0) {
+        if self.ports.contains(&0) {
             return Err("port 0 is invalid".into());
         }
         let mut sorted = self.ports.clone();
@@ -287,7 +287,7 @@ pub fn decode_base64_frame(frame: &[u8]) -> Result<(u8, &str), String> {
         return Err("empty frame".into());
     }
     let ch = frame[0];
-    if !(b'0'..=b'9').contains(&ch) {
+    if !ch.is_ascii_digit() {
         return Err("invalid channel digit".into());
     }
     let payload = std::str::from_utf8(&frame[1..]).map_err(|e| e.to_string())?;

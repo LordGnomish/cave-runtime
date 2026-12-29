@@ -6,16 +6,11 @@
 use crate::scaler::ScalerTrait;
 use std::time::Duration;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ResourceMetricType {
+    #[default]
     Utilization,
     AverageValue,
-}
-
-impl Default for ResourceMetricType {
-    fn default() -> Self {
-        ResourceMetricType::Utilization
-    }
 }
 
 #[derive(Default, Debug, Clone)]

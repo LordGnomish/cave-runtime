@@ -21,20 +21,15 @@ pub mod crypto;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Scope {
     /// Strict (default): name + namespace + data all sealed together.
+    #[default]
     Strict,
     /// Namespace-wide: any Secret name within the namespace can be decrypted.
     Namespace,
     /// Cluster-wide: any Secret name in any namespace can be decrypted.
     Cluster,
-}
-
-impl Default for Scope {
-    fn default() -> Self {
-        Self::Strict
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

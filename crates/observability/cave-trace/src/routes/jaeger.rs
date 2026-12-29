@@ -426,12 +426,12 @@ struct MetricsQuery {
 async fn metrics_calls(
     State(state): State<Arc<TraceState>>,
     Query(params): Query<MetricsQuery>,
-    headers: HeaderMap,
+    _headers: HeaderMap,
 ) -> Response {
     let snap = state.spm_registry.snapshot();
     let filtered: Vec<_> = snap
         .iter()
-        .filter(|m| params.service.as_deref().map_or(true, |s| m.service == s))
+        .filter(|m| params.service.as_deref().is_none_or(|s| m.service == s))
         .cloned()
         .collect();
     Json(to_jaeger_metrics(&filtered)).into_response()
@@ -440,17 +440,17 @@ async fn metrics_calls(
 async fn metrics_errors(
     State(state): State<Arc<TraceState>>,
     Query(params): Query<MetricsQuery>,
-    headers: HeaderMap,
+    _headers: HeaderMap,
 ) -> Response {
     let snap = state.spm_registry.snapshot();
     let filtered: Vec<_> = snap
         .iter()
-        .filter(|m| params.service.as_deref().map_or(true, |s| m.service == s))
+        .filter(|m| params.service.as_deref().is_none_or(|s| m.service == s))
         .cloned()
         .collect();
     Json(to_jaeger_metrics(&filtered)).into_response()
 }
 
-async fn metrics_minstep(headers: HeaderMap) -> Json<serde_json::Value> {
+async fn metrics_minstep(_headers: HeaderMap) -> Json<serde_json::Value> {
     Json(serde_json::json!({ "data": { "minStep": 1000 } }))
 }

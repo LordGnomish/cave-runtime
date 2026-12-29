@@ -27,8 +27,8 @@ pub fn list_metrics(
         .into_iter()
         .map(|q| ReconcilerRow {
             reconciles_per_min: q.adds_per_sec * 60,
-            p50_ms: 20 + (q.depth as u32 * 5),
-            p99_ms: 200 + (q.depth as u32 * 30),
+            p50_ms: 20 + (q.depth * 5),
+            p99_ms: 200 + (q.depth * 30),
             error_rate_per_min: q.retries_per_sec * 60,
             controller: q.controller,
         })

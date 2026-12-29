@@ -98,13 +98,11 @@ fn extract_cwe(rule_props: &Value) -> Option<u32> {
         for t in tags {
             if let Some(s) = t.as_str() {
                 let lower = s.to_ascii_lowercase();
-                if let Some(idx) = lower.rfind("cwe-") {
-                    if let Some(num) = lower[idx + 4..].split(|c: char| !c.is_ascii_digit()).next()
-                    {
-                        if let Ok(n) = num.parse::<u32>() {
-                            return Some(n);
-                        }
-                    }
+                if let Some(idx) = lower.rfind("cwe-")
+                    && let Some(num) = lower[idx + 4..].split(|c: char| !c.is_ascii_digit()).next()
+                    && let Ok(n) = num.parse::<u32>()
+                {
+                    return Some(n);
                 }
             }
         }
@@ -170,10 +168,10 @@ impl ScanParser for SarifParser {
                     {
                         f.file_path = Some(art.into());
                     }
-                    if let Some(region) = loc.physical.get("region") {
-                        if let Some(l) = region.get("startLine").and_then(|v| v.as_u64()) {
-                            f.line = Some(l as u32);
-                        }
+                    if let Some(region) = loc.physical.get("region")
+                        && let Some(l) = region.get("startLine").and_then(|v| v.as_u64())
+                    {
+                        f.line = Some(l as u32);
                     }
                 }
                 if let Some(fp) = r

@@ -143,10 +143,7 @@ impl ChainProvider {
         }
     }
 
-    pub fn kms_v2(
-        name: impl Into<String>,
-        inner: impl KmsProvider + Send + Sync + 'static,
-    ) -> Self {
+    pub fn kms_v2(name: impl Into<String>, inner: impl KmsProvider + 'static) -> Self {
         Self {
             name: name.into(),
             kind: ProviderKind::KmsV2,

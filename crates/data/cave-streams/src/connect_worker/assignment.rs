@@ -183,7 +183,7 @@ mod tests {
             t.add_worker(w);
         }
         let tasks_v: Vec<String> = (0..30).map(|i| format!("t-{i}")).collect();
-        let r1 = t.rebalance(tasks_v.clone());
+        let _r1 = t.rebalance(tasks_v.clone());
         // Add a 4th worker — re-distribute.
         t.add_worker(4);
         let r2 = t.rebalance(tasks_v);

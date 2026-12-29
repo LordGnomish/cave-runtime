@@ -12,7 +12,7 @@ use crate::resp::Resp;
 
 // ── EVAL / EVALSHA ────────────────────────────────────────────────────────────
 
-pub fn cmd_eval(args: &[Vec<u8>], db: &mut Db, scripts: &ScriptStore) -> CacheResult<Resp> {
+pub fn cmd_eval(args: &[Vec<u8>], db: &mut Db, _scripts: &ScriptStore) -> CacheResult<Resp> {
     if args.len() < 3 {
         return Err(CacheError::wrong_arity("eval"));
     }
@@ -91,7 +91,7 @@ pub fn cmd_script_exists(args: &[Vec<u8>], store: &ScriptStore) -> CacheResult<R
     Ok(Resp::Array(Some(results)))
 }
 
-pub fn cmd_script_flush(args: &[Vec<u8>], store: &mut ScriptStore) -> CacheResult<Resp> {
+pub fn cmd_script_flush(_args: &[Vec<u8>], store: &mut ScriptStore) -> CacheResult<Resp> {
     store.flush();
     Ok(Resp::ok())
 }
@@ -300,23 +300,23 @@ fn parse_lua_call_args(args_str: &str, keys: &[Vec<u8>], argv: &[Vec<u8>]) -> Ve
         let part = part.trim();
 
         // KEYS[n]
-        if part.starts_with("KEYS[") && part.ends_with(']') {
-            if let Ok(idx) = part[5..part.len() - 1].parse::<usize>() {
-                if let Some(k) = keys.get(idx - 1) {
-                    result.push(k.clone());
-                    continue;
-                }
-            }
+        if part.starts_with("KEYS[")
+            && part.ends_with(']')
+            && let Ok(idx) = part[5..part.len() - 1].parse::<usize>()
+            && let Some(k) = keys.get(idx - 1)
+        {
+            result.push(k.clone());
+            continue;
         }
 
         // ARGV[n]
-        if part.starts_with("ARGV[") && part.ends_with(']') {
-            if let Ok(idx) = part[5..part.len() - 1].parse::<usize>() {
-                if let Some(a) = argv.get(idx - 1) {
-                    result.push(a.clone());
-                    continue;
-                }
-            }
+        if part.starts_with("ARGV[")
+            && part.ends_with(']')
+            && let Ok(idx) = part[5..part.len() - 1].parse::<usize>()
+            && let Some(a) = argv.get(idx - 1)
+        {
+            result.push(a.clone());
+            continue;
         }
 
         // String literal

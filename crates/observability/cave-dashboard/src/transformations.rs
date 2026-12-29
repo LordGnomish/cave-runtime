@@ -188,7 +188,7 @@ pub fn merge(frames: &[DataFrame], merged_name: &str) -> Vec<DataFrame> {
             let row_count = f.row_count();
             match f.fields.iter().find(|fld| fld.name == *n) {
                 Some(fld) => values.extend_from_slice(&fld.values),
-                None => values.extend(std::iter::repeat(f64::NAN).take(row_count)),
+                None => values.extend(std::iter::repeat_n(f64::NAN, row_count)),
             }
         }
         new_frame.fields.push(DataField {

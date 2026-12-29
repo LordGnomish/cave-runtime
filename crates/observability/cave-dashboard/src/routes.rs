@@ -611,8 +611,8 @@ async fn delete_folder(State(state): State<AppState>, Path(uid): Path<String>) -
 }
 
 async fn get_folder_permissions(
-    State(state): State<AppState>,
-    Path(uid): Path<String>,
+    State(_state): State<AppState>,
+    Path(_uid): Path<String>,
 ) -> Response {
     Json(json!([])).into_response()
 }

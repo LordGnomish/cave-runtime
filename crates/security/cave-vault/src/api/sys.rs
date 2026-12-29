@@ -365,9 +365,7 @@ pub async fn read_policy(
 ) -> Result<VaultResponse, VaultError> {
     let _token = extract_token(&headers)?;
     let ps = state.policy_store.read().await;
-    let policy = ps
-        .get(&name)
-        .ok_or_else(|| VaultError::PolicyNotFound(name))?;
+    let policy = ps.get(&name).ok_or(VaultError::PolicyNotFound(name))?;
     Ok(VaultResponse::new().with_data(json!({
         "name": policy.name,
         "policy": policy.raw,

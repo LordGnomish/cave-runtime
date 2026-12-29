@@ -84,19 +84,14 @@ pub fn parse_processing_guarantee(raw: &str) -> Result<ProcessingGuarantees, Con
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum InstanceState {
+    #[default]
     Initializing,
     Running,
     Paused,
     Failed(String),
     Stopped,
-}
-
-impl Default for InstanceState {
-    fn default() -> Self {
-        InstanceState::Initializing
-    }
 }
 
 #[derive(Default, Debug, Clone)]

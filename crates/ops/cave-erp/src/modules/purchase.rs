@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn test_po_amount_total_computed() {
-        let lines = vec![
+        let lines = [
             PurchaseOrderLine {
                 id: Uuid::new_v4(),
                 product_id: Uuid::new_v4(),

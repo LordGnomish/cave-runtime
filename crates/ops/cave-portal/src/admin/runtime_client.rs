@@ -532,10 +532,10 @@ fn parse_mem_quantity_mib(q: &str) -> u64 {
         ("Gi", 1024),
         ("Ti", 1024 * 1024),
     ] {
-        if let Some(stripped) = q.strip_suffix(suffix) {
-            if let Ok(n) = stripped.parse::<u64>() {
-                return n * mult.max(1);
-            }
+        if let Some(stripped) = q.strip_suffix(suffix)
+            && let Ok(n) = stripped.parse::<u64>()
+        {
+            return n * mult.max(1);
         }
     }
     // Bytes fallback

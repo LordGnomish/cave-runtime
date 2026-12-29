@@ -105,7 +105,7 @@ pub fn render(
                         escape(e.kind),
                     ),
                     escape(e.summary),
-                    e.metadata_keys.iter().copied().collect::<Vec<_>>().join(", "),
+                    e.metadata_keys.to_vec().join(", "),
                     if e.requires_auth { "yes" } else { "no" }.into(),
                 ]
             })

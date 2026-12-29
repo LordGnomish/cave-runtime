@@ -123,10 +123,11 @@ impl NotificationLog {
         }
 
         let mut expires_at = now + self.retention;
-        if let Some(exp) = expiry {
-            if exp > Duration::zero() && self.retention > exp {
-                expires_at = now + exp;
-            }
+        if let Some(exp) = expiry
+            && exp > Duration::zero()
+            && self.retention > exp
+        {
+            expires_at = now + exp;
         }
 
         let e = MeshEntry {
@@ -192,7 +193,7 @@ impl NotificationLog {
         }
         let k = Self::state_key(&e.group_key, &e.receiver);
         match self.st.get(&k) {
-            Some(prev) if !(prev.timestamp < e.timestamp) => false,
+            Some(prev) if (prev.timestamp >= e.timestamp) => false,
             _ => {
                 self.st.insert(k, e);
                 true

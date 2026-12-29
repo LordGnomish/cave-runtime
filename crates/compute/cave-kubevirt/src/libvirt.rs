@@ -174,15 +174,14 @@ fn emit_os(out: &mut String, opts: &EmitOptions, firmware: &Option<Firmware>) {
         opts.architecture.libvirt_arch(),
         xml_escape(&opts.machine_type)
     );
-    if let Some(fw) = firmware {
-        if let Some(bootloader) = &fw.bootloader {
-            if bootloader.eq_ignore_ascii_case("efi") {
-                let _ = writeln!(
-                    out,
-                    "    <loader readonly='yes' type='pflash'>/usr/share/OVMF/OVMF_CODE.fd</loader>"
-                );
-            }
-        }
+    if let Some(fw) = firmware
+        && let Some(bootloader) = &fw.bootloader
+        && bootloader.eq_ignore_ascii_case("efi")
+    {
+        let _ = writeln!(
+            out,
+            "    <loader readonly='yes' type='pflash'>/usr/share/OVMF/OVMF_CODE.fd</loader>"
+        );
     }
     let _ = writeln!(out, "    <boot dev='hd'/>");
     let _ = writeln!(out, "  </os>");

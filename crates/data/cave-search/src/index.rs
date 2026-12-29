@@ -154,10 +154,7 @@ impl Index {
         }
 
         for (term, tf) in term_freq {
-            self.postings
-                .entry(term)
-                .or_insert_with(PostingList::new)
-                .add_doc(doc_id, tf);
+            self.postings.entry(term).or_default().add_doc(doc_id, tf);
         }
 
         self.doc_tokens.insert(doc_id, tokens);

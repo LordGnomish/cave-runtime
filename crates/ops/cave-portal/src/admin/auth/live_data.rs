@@ -288,7 +288,7 @@ mod tests {
             .unwrap();
         let store = state.auth_sessions.read().unwrap();
         assert!(
-            store.iter().filter(|s| s.tenant == t).next().is_none(),
+            store.iter().find(|s| s.tenant == t).is_none(),
             "no realm match → no rows materialised"
         );
     }

@@ -87,7 +87,7 @@ impl GatewayState {
 
 impl Default for GatewayState {
     fn default() -> Self {
-        Arc::try_unwrap(GatewayState::new()).unwrap_or_else(|s| {
+        Arc::try_unwrap(GatewayState::new()).unwrap_or_else(|_s| {
             // This path shouldn't happen since new() creates a fresh Arc
             panic!("GatewayState::default called with existing references")
         })

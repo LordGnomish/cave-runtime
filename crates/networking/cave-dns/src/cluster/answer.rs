@@ -89,10 +89,10 @@ impl Records {
         }
         // What is only added for convenience goes first, without a word.
         message.additionals.clear();
-        if let Ok(bytes) = encode(&message) {
-            if bytes.len() <= limit {
-                return bytes;
-            }
+        if let Ok(bytes) = encode(&message)
+            && bytes.len() <= limit
+        {
+            return bytes;
         }
         message.metadata.truncation = true;
         let all = std::mem::take(&mut message.answers);

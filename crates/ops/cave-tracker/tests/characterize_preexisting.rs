@@ -126,7 +126,7 @@ fn characterize_backlog_issues_excludes_sprint_issues() {
     let mut i2 = make_test_issue("T-2", "T", "To Do");
     i2.project_id = project_id;
     // i2 has no sprint_id → backlog
-    let all = vec![i1, i2];
+    let all = [i1, i2];
     let backlog = backlog_issues(all.iter(), project_id);
     assert_eq!(backlog.len(), 1);
     assert!(backlog[0].sprint_id.is_none());
@@ -190,7 +190,7 @@ fn characterize_jql_parse_project_and_status() {
 
 #[test]
 fn characterize_apply_filter_by_status() {
-    let issues = vec![
+    let issues = [
         make_test_issue("CAVE-1", "CAVE", "In Progress"),
         make_test_issue("CAVE-2", "CAVE", "Done"),
     ];
@@ -205,7 +205,7 @@ fn characterize_apply_filter_by_status() {
 
 #[test]
 fn characterize_filter_text_search() {
-    let issues = vec![
+    let issues = [
         make_test_issue("CAVE-1", "CAVE", "To Do"),
         make_test_issue("CAVE-2", "CAVE", "To Do"),
     ];

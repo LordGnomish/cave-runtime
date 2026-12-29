@@ -151,16 +151,15 @@ impl FederationStore {
                     };
 
                     // Merge paths with conflict detection
-                    if let Some(new_paths) = spec.get("paths").and_then(|p| p.as_object()) {
-                        if let Some(merged_paths) =
+                    if let Some(new_paths) = spec.get("paths").and_then(|p| p.as_object())
+                        && let Some(merged_paths) =
                             merged.get_mut("paths").and_then(|p| p.as_object_mut())
-                        {
-                            for (path, path_spec) in new_paths {
-                                if merged_paths.contains_key(path) {
-                                    conflicts.push(format!("Path conflict: {}", path));
-                                } else {
-                                    merged_paths.insert(path.clone(), path_spec.clone());
-                                }
+                    {
+                        for (path, path_spec) in new_paths {
+                            if merged_paths.contains_key(path) {
+                                conflicts.push(format!("Path conflict: {}", path));
+                            } else {
+                                merged_paths.insert(path.clone(), path_spec.clone());
                             }
                         }
                     }

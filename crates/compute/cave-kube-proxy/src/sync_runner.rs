@@ -137,7 +137,7 @@ impl ProxySyncRunner {
                 payload.extend(self.nftables.build_table_scaffold());
                 let svc_ips = self.nftables.build_service_ips_map_entries(services)?;
                 if !svc_ips.is_empty() {
-                    payload.push(format!("add element inet kube-proxy service-ips {{"));
+                    payload.push("add element inet kube-proxy service-ips {".to_string());
                     payload.extend(svc_ips);
                     payload.push("}".to_string());
                 }
@@ -145,7 +145,7 @@ impl ProxySyncRunner {
                     .nftables
                     .build_service_nodeports_map_entries(services)?;
                 if !np.is_empty() {
-                    payload.push(format!("add element inet kube-proxy service-nodeports {{"));
+                    payload.push("add element inet kube-proxy service-nodeports {".to_string());
                     payload.extend(np);
                     payload.push("}".to_string());
                 }

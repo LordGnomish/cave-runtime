@@ -289,7 +289,7 @@ mod tests {
         );
         let _ = tenant;
         let desired = vec![dr("n1", "10.0.0.0/24"), dr("n2", "10.0.1.0/24")];
-        let (c, d) = diff("c1", &desired, &vec!["c1-n1".into()]);
+        let (c, d) = diff("c1", &desired, &["c1-n1".into()]);
         assert_eq!(c, vec!["c1-n2".to_string()]);
         assert_eq!(d, Vec::<String>::new());
     }
@@ -303,7 +303,7 @@ mod tests {
         );
         let _ = tenant;
         let desired = vec![dr("n1", "10.0.0.0/24")];
-        let (c, d) = diff("c1", &desired, &vec!["c1-n1".into(), "c1-old".into()]);
+        let (c, d) = diff("c1", &desired, &["c1-n1".into(), "c1-old".into()]);
         assert!(c.is_empty());
         assert_eq!(d, vec!["c1-old".to_string()]);
     }

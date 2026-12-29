@@ -19,10 +19,10 @@ pub fn validate_parameters(
 /// Apply default values for missing optional variables
 pub fn apply_defaults(template: &ScaffoldTemplate, params: &mut HashMap<String, String>) {
     for var in &template.variables {
-        if !params.contains_key(&var.name) {
-            if let Some(ref default) = var.default_value {
-                params.insert(var.name.clone(), default.clone());
-            }
+        if !params.contains_key(&var.name)
+            && let Some(ref default) = var.default_value
+        {
+            params.insert(var.name.clone(), default.clone());
         }
     }
 }

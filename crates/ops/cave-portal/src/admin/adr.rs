@@ -170,10 +170,10 @@ pub fn load_body(ctx: &RequestCtx, stem: &str) -> Result<String, AdrViewError> {
     // If the path resolves into internal/ via a relative traversal
     // the canonicalise would catch it; reject anyway by enforcing
     // direct parent match.
-    if let (Ok(cp), Ok(cd)) = (std::fs::canonicalize(&path), std::fs::canonicalize(&dir)) {
-        if cp.parent() != Some(&cd) {
-            return Err(AdrViewError::Forbidden(stem.to_string()));
-        }
+    if let (Ok(cp), Ok(cd)) = (std::fs::canonicalize(&path), std::fs::canonicalize(&dir))
+        && cp.parent() != Some(&cd)
+    {
+        return Err(AdrViewError::Forbidden(stem.to_string()));
     }
     std::fs::read_to_string(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -207,7 +207,10 @@ fn extract_title(body: &str, fallback_stem: &str) -> String {
     }
     // Fall back to a humanised stem ("ADR-014_Zero_Trust_Network…"
     // → "Zero Trust Network…").
-    let after_id = fallback_stem.splitn(2, '_').nth(1).unwrap_or(fallback_stem);
+    let after_id = fallback_stem
+        .split_once('_')
+        .map(|x| x.1)
+        .unwrap_or(fallback_stem);
     after_id.replace('_', " ")
 }
 

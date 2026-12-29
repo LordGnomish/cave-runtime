@@ -30,7 +30,7 @@ pub fn list_instances(
             instance_id: n
                 .provider_id
                 .split('/')
-                .last()
+                .next_back()
                 .unwrap_or("unknown")
                 .to_string(),
             instance_type: match n.provider {

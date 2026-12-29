@@ -89,22 +89,20 @@ fn execute_insert_inner(
                 for (col_name, expr) in assignments {
                     if let Some(ci) = table.column_index(col_name) {
                         let v = literal_to_value(expr)?;
-                        if let Some(row) = table.rows.get_mut(idx) {
-                            if ci < row.len() {
-                                row[ci] = v;
-                            }
+                        if let Some(row) = table.rows.get_mut(idx)
+                            && ci < row.len()
+                        {
+                            row[ci] = v;
                         }
                     }
                 }
                 affected += 1;
-                if capture_returning {
-                    if let Some(row) = table.rows.get(idx) {
-                        returning_rows.push(project_returning(
-                            insert.returning.as_deref(),
-                            table,
-                            row,
-                        )?);
-                    }
+                if capture_returning && let Some(row) = table.rows.get(idx) {
+                    returning_rows.push(project_returning(
+                        insert.returning.as_deref(),
+                        table,
+                        row,
+                    )?);
                 }
             }
             _ => {

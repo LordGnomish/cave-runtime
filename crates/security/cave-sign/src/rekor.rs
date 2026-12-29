@@ -121,10 +121,10 @@ impl RekorClient {
             .map_err(|e| SignError::Rekor(format!("lock: {}", e)))?;
         let mut hits = Vec::new();
         for e in &log.entries {
-            if let Ok(body) = decode_entry_body(e) {
-                if body.digest_hex == needle {
-                    hits.push(e.clone());
-                }
+            if let Ok(body) = decode_entry_body(e)
+                && body.digest_hex == needle
+            {
+                hits.push(e.clone());
             }
         }
         Ok(hits)
@@ -229,7 +229,7 @@ impl InMemoryLog {
         let mut hashes = Vec::new();
         let mut idx = log_index as usize;
         for level in &levels[..levels.len().saturating_sub(1)] {
-            let sibling = if idx % 2 == 0 {
+            let sibling = if idx.is_multiple_of(2) {
                 level.get(idx + 1).copied().unwrap_or(level[idx])
             } else {
                 level[idx - 1]
@@ -255,7 +255,7 @@ fn build_levels(mut current: Vec<[u8; 32]>) -> Vec<Vec<[u8; 32]>> {
     let mut levels = Vec::new();
     levels.push(current.clone());
     while current.len() > 1 {
-        let mut next = Vec::with_capacity((current.len() + 1) / 2);
+        let mut next = Vec::with_capacity(current.len().div_ceil(2));
         for pair in current.chunks(2) {
             let mut h = Sha256::new();
             h.update(pair[0]);

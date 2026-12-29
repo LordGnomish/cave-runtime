@@ -107,9 +107,8 @@ pub fn compile_route(route: &Route) -> CompiledRoute {
     let paths = route.paths.as_ref().map(|ps| {
         ps.iter()
             .map(|p| {
-                if p.starts_with('~') {
+                if let Some(pattern) = p.strip_prefix('~') {
                     // Kong uses ~ prefix for regex paths
-                    let pattern = &p[1..];
                     match Regex::new(pattern) {
                         Ok(re) => PathPattern::Regex(re, p.clone()),
                         Err(_) => PathPattern::Prefix(p.clone()),
@@ -172,10 +171,10 @@ pub fn match_request(
         }
 
         // Method check
-        if let Some(methods) = &cr.methods {
-            if !methods.iter().any(|m| m.eq_ignore_ascii_case(method)) {
-                continue 'outer;
-            }
+        if let Some(methods) = &cr.methods
+            && !methods.iter().any(|m| m.eq_ignore_ascii_case(method))
+        {
+            continue 'outer;
         }
 
         // SNI check

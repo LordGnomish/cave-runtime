@@ -44,28 +44,20 @@ use std::sync::{Arc, RwLock};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+#[derive(Default)]
 pub enum FailurePolicyType {
+    #[default]
     Fail,
     Ignore,
 }
 
-impl Default for FailurePolicyType {
-    fn default() -> Self {
-        FailurePolicyType::Fail
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+#[derive(Default)]
 pub enum ParameterNotFoundActionType {
     Allow,
+    #[default]
     Deny,
-}
-
-impl Default for ParameterNotFoundActionType {
-    fn default() -> Self {
-        ParameterNotFoundActionType::Deny
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,16 +70,12 @@ pub enum ValidationAction {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+#[derive(Default)]
 pub enum ScopeType {
+    #[default]
     All,
     Cluster,
     Namespaced,
-}
-
-impl Default for ScopeType {
-    fn default() -> Self {
-        ScopeType::All
-    }
 }
 
 /// `RuleWithOperations` from admissionregistration/v1.
@@ -131,15 +119,11 @@ pub struct MatchResources {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+#[derive(Default)]
 pub enum MatchPolicyType {
     Exact,
+    #[default]
     Equivalent,
-}
-
-impl Default for MatchPolicyType {
-    fn default() -> Self {
-        MatchPolicyType::Equivalent
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

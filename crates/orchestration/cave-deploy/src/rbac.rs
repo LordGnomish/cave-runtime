@@ -231,8 +231,7 @@ pub(crate) fn glob_match(pattern: &str, value: &str) -> bool {
     if pattern == value {
         return true;
     }
-    if pattern.ends_with("/*") {
-        let prefix = &pattern[..pattern.len() - 2];
+    if let Some(prefix) = pattern.strip_suffix("/*") {
         return value.starts_with(prefix);
     }
     if pattern.contains('*') {

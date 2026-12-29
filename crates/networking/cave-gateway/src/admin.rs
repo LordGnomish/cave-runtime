@@ -598,7 +598,7 @@ async fn list_targets(
 
 async fn get_target(
     State(store): State<AdminState>,
-    Path((id_or_name, target_id)): Path<(String, Uuid)>,
+    Path((_id_or_name, target_id)): Path<(String, Uuid)>,
 ) -> impl IntoResponse {
     match store.targets.get(&target_id) {
         Some(t) => Json(serde_json::to_value(t.value().clone()).unwrap()).into_response(),
@@ -1209,10 +1209,10 @@ async fn update_plugin(
         plugin.enabled = e;
     }
     // One that cannot run can still be switched off.
-    if is_new_config || plugin.enabled {
-        if let Err(reason) = check_config(&plugin.name, &plugin.config) {
-            return bad_request(&reason);
-        }
+    if (is_new_config || plugin.enabled)
+        && let Err(reason) = check_config(&plugin.name, &plugin.config)
+    {
+        return bad_request(&reason);
     }
     if let Some(p) = body.protocols {
         plugin.protocols = p;
@@ -1237,7 +1237,7 @@ async fn list_enabled_plugins() -> Json<Value> {
     Json(json!({"enabled_plugins": NAMES}))
 }
 
-async fn get_plugin_schema(Path(plugin_name): Path<String>) -> Json<Value> {
+async fn get_plugin_schema(Path(_plugin_name): Path<String>) -> Json<Value> {
     Json(json!({
         "fields": [],
         "entity_checks": [],
@@ -1465,7 +1465,7 @@ async fn list_entities_by_tag(
     Json(json!({"data": data, "next": null}))
 }
 
-async fn get_entity_schema(Path(entity): Path<String>) -> Json<Value> {
+async fn get_entity_schema(Path(_entity): Path<String>) -> Json<Value> {
     Json(json!({"fields": [], "entity_checks": []}))
 }
 

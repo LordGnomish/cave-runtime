@@ -551,8 +551,8 @@ async fn test_sse_s3_encryption() {
         .unwrap();
 
     // Data on disk should be encrypted
-    let data_on_disk = {
-        let entries = store
+    let _data_on_disk = {
+        let _entries = store
             .list_objects_v2("test", "", None, 100, None)
             .await
             .unwrap();

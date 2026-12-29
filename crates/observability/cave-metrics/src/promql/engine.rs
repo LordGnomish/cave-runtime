@@ -117,44 +117,44 @@ impl Engine {
         }
 
         // Scalar op vector or vector op scalar
-        if let QueryResult::Scalar(scalar) = &rhs {
-            if let QueryResult::InstantVector(iv) = lhs {
-                return Ok(QueryResult::InstantVector(
-                    iv.into_iter()
-                        .map(|(l, v)| {
-                            let val = b.op.apply(v, *scalar);
-                            if b.op.is_comparison() && !b.return_bool {
-                                if val != 0.0 { (l, v) } else { (l, f64::NAN) }
-                            } else {
-                                (l, val)
-                            }
-                        })
-                        .filter(|(_, v)| !v.is_nan())
-                        .collect(),
-                ));
-            }
+        if let QueryResult::Scalar(scalar) = &rhs
+            && let QueryResult::InstantVector(iv) = lhs
+        {
+            return Ok(QueryResult::InstantVector(
+                iv.into_iter()
+                    .map(|(l, v)| {
+                        let val = b.op.apply(v, *scalar);
+                        if b.op.is_comparison() && !b.return_bool {
+                            if val != 0.0 { (l, v) } else { (l, f64::NAN) }
+                        } else {
+                            (l, val)
+                        }
+                    })
+                    .filter(|(_, v)| !v.is_nan())
+                    .collect(),
+            ));
         }
 
-        if let QueryResult::Scalar(scalar) = &lhs {
-            if let QueryResult::InstantVector(iv) = rhs {
-                return Ok(QueryResult::InstantVector(
-                    iv.into_iter()
-                        .map(|(l, v)| {
-                            let val = b.op.apply(*scalar, v);
-                            if b.op.is_comparison() && !b.return_bool {
-                                if val != 0.0 {
-                                    (l, *scalar)
-                                } else {
-                                    (l, f64::NAN)
-                                }
+        if let QueryResult::Scalar(scalar) = &lhs
+            && let QueryResult::InstantVector(iv) = rhs
+        {
+            return Ok(QueryResult::InstantVector(
+                iv.into_iter()
+                    .map(|(l, v)| {
+                        let val = b.op.apply(*scalar, v);
+                        if b.op.is_comparison() && !b.return_bool {
+                            if val != 0.0 {
+                                (l, *scalar)
                             } else {
-                                (l, val)
+                                (l, f64::NAN)
                             }
-                        })
-                        .filter(|(_, v)| !v.is_nan())
-                        .collect(),
-                ));
-            }
+                        } else {
+                            (l, val)
+                        }
+                    })
+                    .filter(|(_, v)| !v.is_nan())
+                    .collect(),
+            ));
         }
 
         // Vector op vector

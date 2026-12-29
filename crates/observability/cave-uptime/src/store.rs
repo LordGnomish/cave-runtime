@@ -44,8 +44,8 @@ impl ProbeStore {
     /// Update an existing probe. Returns `true` if found and updated.
     pub fn update(&self, probe: UptimeProbe) -> bool {
         let mut guard = self.inner.write().unwrap();
-        if guard.contains_key(&probe.id) {
-            guard.insert(probe.id, probe);
+        if let std::collections::hash_map::Entry::Occupied(mut e) = guard.entry(probe.id) {
+            e.insert(probe);
             true
         } else {
             false

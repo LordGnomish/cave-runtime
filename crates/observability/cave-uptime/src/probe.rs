@@ -119,18 +119,18 @@ pub async fn execute_http_probe(probe_id: Uuid, config: &HttpProbeConfig) -> Pro
             let status = resp.status().as_u16();
 
             // Status-code check (if configured)
-            if let Some(expected) = config.expected_status {
-                if status != expected {
-                    return build_probe_result(
-                        probe_id,
-                        false,
-                        latency,
-                        Some(status),
-                        Some(format!(
-                            "status mismatch: expected {expected}, got {status}"
-                        )),
-                    );
-                }
+            if let Some(expected) = config.expected_status
+                && status != expected
+            {
+                return build_probe_result(
+                    probe_id,
+                    false,
+                    latency,
+                    Some(status),
+                    Some(format!(
+                        "status mismatch: expected {expected}, got {status}"
+                    )),
+                );
             }
 
             // Keyword check (if configured)

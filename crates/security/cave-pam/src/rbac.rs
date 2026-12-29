@@ -146,7 +146,7 @@ impl RoleStore {
     /// Assign a role to a user.
     pub fn assign(&self, assignment: RoleAssignment) -> Result<(), RbacError> {
         let mut map = self.assignments.write().unwrap();
-        let set = map.entry(assignment.user_id).or_insert_with(HashSet::new);
+        let set = map.entry(assignment.user_id).or_default();
         if !set.insert(assignment.role_id) {
             return Err(RbacError::DuplicateAssignment);
         }

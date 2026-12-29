@@ -94,19 +94,19 @@ impl UpstreamTracker {
             match self.check_releases(project).await {
                 Ok(releases) => {
                     for release in releases {
-                        if let Some(published) = release.published_at {
-                            if published > since {
-                                changes.push(UpstreamChange {
-                                    project: project.name.to_string(),
-                                    cave_module: project.cave_module.to_string(),
-                                    version: release.tag_name,
-                                    changelog: release.body.unwrap_or_default(),
-                                    release_url: release.html_url,
-                                    detected_at: Utc::now(),
-                                    triage: None,
-                                    triage_reason: None,
-                                });
-                            }
+                        if let Some(published) = release.published_at
+                            && published > since
+                        {
+                            changes.push(UpstreamChange {
+                                project: project.name.to_string(),
+                                cave_module: project.cave_module.to_string(),
+                                version: release.tag_name,
+                                changelog: release.body.unwrap_or_default(),
+                                release_url: release.html_url,
+                                detected_at: Utc::now(),
+                                triage: None,
+                                triage_reason: None,
+                            });
                         }
                     }
                 }

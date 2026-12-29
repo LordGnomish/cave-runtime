@@ -60,7 +60,7 @@ fn partition_for_is_stable_and_tenant_isolated() {
     let p_a1 = r_a.partition_for(key, 16);
     let p_a2 = r_a.partition_for(key, 16);
     assert_eq!(p_a1, p_a2, "stable on repeat for same router");
-    assert!(p_a1 >= 0 && p_a1 < 16);
+    assert!((0..16).contains(&p_a1));
 
     // Different keys yield (with overwhelming probability) different
     // partitions on a 16-way fan-out.
@@ -76,7 +76,7 @@ fn partition_for_is_stable_and_tenant_isolated() {
     let p_b = r_b.partition_for(key, 16);
     let _ = (p_a1, p_b); // don't assert inequality (collisions exist) but
     // confirm both map within [0, 16).
-    assert!(p_b >= 0 && p_b < 16);
+    assert!((0..16).contains(&p_b));
 
     // partition_count = 0 / negative ⇒ partition 0 (degenerate).
     assert_eq!(r_a.partition_for(key, 0), 0);

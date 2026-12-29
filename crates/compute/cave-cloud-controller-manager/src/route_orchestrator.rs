@@ -100,13 +100,13 @@ impl CleanupPolicy {
     }
 
     pub fn validate(&self) -> Result<(), CloudError> {
-        if let CleanupPolicy::GracePeriod { seconds } = self {
-            if !(1..=3_600).contains(seconds) {
-                return Err(CloudError::InvalidConfig {
-                    provider: ProviderName::Hetzner,
-                    reason: format!("grace period {seconds} outside [1, 3600] s"),
-                });
-            }
+        if let CleanupPolicy::GracePeriod { seconds } = self
+            && !(1..=3_600).contains(seconds)
+        {
+            return Err(CloudError::InvalidConfig {
+                provider: ProviderName::Hetzner,
+                reason: format!("grace period {seconds} outside [1, 3600] s"),
+            });
         }
         Ok(())
     }
@@ -211,10 +211,7 @@ pub fn age_routes(records: &mut [RouteAgeRecord], elapsed_seconds: u32, desired:
 }
 
 /// Pick the routes that should be deleted now under `policy`.
-pub fn select_for_cleanup<'a>(
-    records: &'a [RouteAgeRecord],
-    policy: CleanupPolicy,
-) -> Vec<&'a str> {
+pub fn select_for_cleanup(records: &[RouteAgeRecord], policy: CleanupPolicy) -> Vec<&str> {
     records
         .iter()
         .filter(|r| r.stale_for_seconds > 0 && policy.should_delete_stale(r.stale_for_seconds))

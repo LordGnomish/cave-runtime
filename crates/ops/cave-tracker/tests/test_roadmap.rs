@@ -70,7 +70,7 @@ fn make_sprint(project_id: Uuid, state: SprintState, board_id: Uuid) -> Sprint {
 #[test]
 fn test_timeline_view_returns_epics() {
     let project_id = Uuid::new_v4();
-    let board_id = Uuid::new_v4();
+    let _board_id = Uuid::new_v4();
     let mut store = TrackerStore::default();
     let epic = make_issue(project_id, IssueType::Epic, "In Progress", None, None, None);
     let task = make_issue(project_id, IssueType::Task, "To Do", None, None, None);
@@ -117,7 +117,7 @@ fn test_risk_report_detects_unassigned_in_active_sprint() {
     let board_id = Uuid::new_v4();
     let mut store = TrackerStore::default();
 
-    let mut sprint = make_sprint(project_id, SprintState::Active, board_id);
+    let sprint = make_sprint(project_id, SprintState::Active, board_id);
     let sprint_id = sprint.id;
     store.sprints.insert(sprint_id, sprint);
 

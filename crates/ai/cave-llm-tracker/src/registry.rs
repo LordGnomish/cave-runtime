@@ -193,6 +193,12 @@ pub struct LiveFetcher {
     pub client: reqwest::Client,
 }
 
+impl Default for LiveFetcher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl LiveFetcher {
     pub fn new() -> Self {
         let endpoints = RegistryEndpoints::defaults();

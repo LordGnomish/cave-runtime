@@ -52,7 +52,7 @@ fn test_probe_status_summary_construction() {
 
 #[test]
 fn test_status_page_all_up() {
-    let probes = vec![
+    let probes = [
         make_probe("API", ProbeType::Http),
         make_probe("DB", ProbeType::Tcp),
     ];

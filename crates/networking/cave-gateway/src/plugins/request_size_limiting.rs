@@ -35,20 +35,17 @@ impl GatewayPlugin for RequestSizeLimitingPlugin {
         }
 
         // Also check Content-Length header
-        if let Some(cl) = ctx.headers.get("content-length") {
-            if let Ok(n) = cl.parse::<usize>() {
-                if n > max_bytes {
-                    return PluginResult::Halt(
-                        (
-                            StatusCode::PAYLOAD_TOO_LARGE,
-                            axum::Json(
-                                serde_json::json!({"message": "Request size limit exceeded"}),
-                            ),
-                        )
-                            .into_response(),
-                    );
-                }
-            }
+        if let Some(cl) = ctx.headers.get("content-length")
+            && let Ok(n) = cl.parse::<usize>()
+            && n > max_bytes
+        {
+            return PluginResult::Halt(
+                (
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    axum::Json(serde_json::json!({"message": "Request size limit exceeded"})),
+                )
+                    .into_response(),
+            );
         }
 
         PluginResult::Continue

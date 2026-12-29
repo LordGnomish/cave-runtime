@@ -89,7 +89,7 @@ impl SlaConfiguration {
     /// True iff `now` is past the deadline.
     /// Source: dojo/finding/views.py::SLA logic.
     pub fn is_breached(&self, f: &Finding, now: DateTime<Utc>) -> bool {
-        self.deadline(f).map_or(false, |d| now > d)
+        self.deadline(f).is_some_and(|d| now > d)
     }
 }
 
@@ -125,10 +125,10 @@ pub fn rollup(cfg: &SlaConfiguration, findings: &[Finding], now: DateTime<Utc>) 
         if cfg.is_breached(f, now) {
             breached += 1;
             bucket.2 += 1;
-        } else if let Some(days) = cfg.days_until_breach(f, now) {
-            if days <= 7 {
-                breaching_soon += 1;
-            }
+        } else if let Some(days) = cfg.days_until_breach(f, now)
+            && days <= 7
+        {
+            breaching_soon += 1;
         }
     }
     SlaReport {

@@ -161,7 +161,7 @@ fn root_and_default_policies_cannot_be_deleted() {
     let custom = Policy::parse("custom", r#"path "x" { capabilities = ["read"] }"#).unwrap();
     store.put(custom);
     assert!(store.delete("custom"), "custom policy IS deletable");
-    assert!(store.delete("never-existed") == false);
+    assert!(!store.delete("never-existed"));
 }
 
 /// Cite: openbao `vault/policy_store.go:562` (ListPolicies) — listing

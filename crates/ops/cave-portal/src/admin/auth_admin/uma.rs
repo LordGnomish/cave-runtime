@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn policy_kind_includes_keycloak_authz_kinds() {
-        let kinds = vec![
+        let kinds = [
             PolicyKind::Role,
             PolicyKind::User,
             PolicyKind::Group,

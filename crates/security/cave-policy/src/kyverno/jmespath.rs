@@ -118,17 +118,15 @@ fn eval_expr(expr: &str, ctx: &Value) -> Result<Value, PolicyError> {
         // resulting array and collect the results into an array.
         let is_projection =
             head.trim() == "[*]" || (head.trim().starts_with("[?") && head.trim().ends_with(']'));
-        if is_projection {
-            if let Value::Array(items) = &head_val {
-                let mut projected = Vec::new();
-                for item in items {
-                    let v = eval_expr(&tail, item)?;
-                    if !matches!(v, Value::Null) {
-                        projected.push(v);
-                    }
+        if is_projection && let Value::Array(items) = &head_val {
+            let mut projected = Vec::new();
+            for item in items {
+                let v = eval_expr(&tail, item)?;
+                if !matches!(v, Value::Null) {
+                    projected.push(v);
                 }
-                return Ok(Value::Array(projected));
             }
+            return Ok(Value::Array(projected));
         }
         return eval_expr(&tail, &head_val);
     }

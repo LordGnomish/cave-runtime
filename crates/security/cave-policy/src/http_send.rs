@@ -163,14 +163,15 @@ pub fn evaluate(req: &HttpSendRequest, allow: &HttpSendAllowlist) -> Result<(), 
     }
 
     // 4. Body size + timeout caps.
-    if let Some(b) = &req.body {
-        if allow.max_request_body_bytes > 0 && (b.len() as u32) > allow.max_request_body_bytes {
-            return Err(PolicyError::Validation(format!(
-                "http.send body size {} > max {}",
-                b.len(),
-                allow.max_request_body_bytes
-            )));
-        }
+    if let Some(b) = &req.body
+        && allow.max_request_body_bytes > 0
+        && (b.len() as u32) > allow.max_request_body_bytes
+    {
+        return Err(PolicyError::Validation(format!(
+            "http.send body size {} > max {}",
+            b.len(),
+            allow.max_request_body_bytes
+        )));
     }
     if allow.max_timeout_ms > 0 && req.timeout_ms > allow.max_timeout_ms {
         return Err(PolicyError::Validation(format!(

@@ -308,7 +308,7 @@ mod tests {
         let tenant_id = "acme";
         let b = TokenBucket::new(TokenBucketConfig::new(10.0, 1.0));
         let avail = b.available();
-        assert!(avail >= 9.999 && avail <= 10.001);
+        assert!((9.999..=10.001).contains(&avail));
         let _ = tenant_id;
     }
 
@@ -336,7 +336,7 @@ mod tests {
         // jump 1 second forward
         let later = Instant::now() + Duration::from_secs(1);
         let avail = b.available_at(later);
-        assert!(avail >= 4.99 && avail <= 5.01, "got {avail}");
+        assert!((4.99..=5.01).contains(&avail), "got {avail}");
     }
 
     /// cite: governor pattern — refill caps at capacity (no overfill)
@@ -406,7 +406,7 @@ mod tests {
         }
         let later = Instant::now() + Duration::from_secs(1);
         let lvl = b.level_at(later);
-        assert!(lvl >= 2.99 && lvl <= 3.01, "got {lvl}");
+        assert!((2.99..=3.01).contains(&lvl), "got {lvl}");
         let _ = tenant_id;
     }
 
@@ -444,7 +444,7 @@ mod tests {
         a.try_consume(3.0);
         let b = pt.for_tenant(tenant_id);
         let avail = b.available();
-        assert!(avail >= 1.99 && avail <= 2.01, "got {avail}");
+        assert!((1.99..=2.01).contains(&avail), "got {avail}");
     }
 
     /// cite: per-tenant scoping — known_tenants reports observed ids
@@ -497,7 +497,7 @@ mod tests {
         let b = TokenBucket::new(TokenBucketConfig::new(10.0, 1.0));
         assert!(b.try_consume_or_retry(3.0).is_ok());
         let avail = b.available();
-        assert!(avail >= 6.99 && avail <= 7.01);
+        assert!((6.99..=7.01).contains(&avail));
     }
 
     /// cite: Retry-After header — exhaustion returns the wait Duration

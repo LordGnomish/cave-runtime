@@ -520,16 +520,16 @@ impl SharePartition {
             if b.batch_state.state != RecordState::Acquired {
                 continue;
             }
-            if let Some(deadline) = b.batch_state.lock_expires_at_ms {
-                if deadline <= now_ms {
-                    b.batch_state.state = RecordState::Available;
-                    b.batch_state.lock_expires_at_ms = None;
-                    b.batch_state.member_id = String::new();
-                    if b.batch_state.delivery_count >= max {
-                        b.batch_state.state = RecordState::Archived;
-                    }
-                    flipped.push(b.clone());
+            if let Some(deadline) = b.batch_state.lock_expires_at_ms
+                && deadline <= now_ms
+            {
+                b.batch_state.state = RecordState::Available;
+                b.batch_state.lock_expires_at_ms = None;
+                b.batch_state.member_id = String::new();
+                if b.batch_state.delivery_count >= max {
+                    b.batch_state.state = RecordState::Archived;
                 }
+                flipped.push(b.clone());
             }
         }
         flipped

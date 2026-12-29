@@ -122,14 +122,14 @@ impl JwksCache {
     pub async fn refresh(&self) -> Result<JwkSet, String> {
         let asked = Instant::now();
         let mut last = self.last_fetch.lock().await;
-        if let Some(last) = last.as_ref() {
-            if last.ended >= asked || last.ended.elapsed() < self.min_refresh_interval {
-                if let Some(error) = &last.error {
-                    return Err(error.clone());
-                }
-                if let Some(keys) = self.cached().await {
-                    return Ok(keys);
-                }
+        if let Some(last) = last.as_ref()
+            && (last.ended >= asked || last.ended.elapsed() < self.min_refresh_interval)
+        {
+            if let Some(error) = &last.error {
+                return Err(error.clone());
+            }
+            if let Some(keys) = self.cached().await {
+                return Ok(keys);
             }
         }
 

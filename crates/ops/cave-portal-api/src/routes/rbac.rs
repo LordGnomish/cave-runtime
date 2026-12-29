@@ -168,10 +168,10 @@ impl Guard {
                 allowed: self.allowed_personas.clone(),
             });
         }
-        if let Some(role) = &self.required_role {
-            if !p.has_role(role) {
-                return Err(GuardError::MissingRole(role.clone()));
-            }
+        if let Some(role) = &self.required_role
+            && !p.has_role(role)
+        {
+            return Err(GuardError::MissingRole(role.clone()));
         }
         if self.requires_tenant {
             let req = requested_tenant.ok_or(GuardError::TenantRequired)?;

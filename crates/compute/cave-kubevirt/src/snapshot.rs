@@ -46,23 +46,12 @@ impl RestorePhase {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct VirtualMachineSnapshot {
     pub name: String,
     pub namespace: Option<String>,
     pub spec: SnapshotSpec,
     pub status: Option<SnapshotStatus>,
-}
-
-impl Default for VirtualMachineSnapshot {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            namespace: None,
-            spec: SnapshotSpec::default(),
-            status: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -84,23 +73,12 @@ pub struct SnapshotStatus {
     pub ready_to_use: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct VirtualMachineRestore {
     pub name: String,
     pub namespace: Option<String>,
     pub spec: RestoreSpec,
     pub status: Option<RestoreStatus>,
-}
-
-impl Default for VirtualMachineRestore {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            namespace: None,
-            spec: RestoreSpec::default(),
-            status: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -127,10 +105,10 @@ pub fn deadline_expired(snap: &VirtualMachineSnapshot, now_unix: i64) -> bool {
     let Some(created) = status.creation_timestamp_unix else {
         return false;
     };
-    if let Some(phase) = status.phase {
-        if phase.is_terminal() {
-            return false;
-        }
+    if let Some(phase) = status.phase
+        && phase.is_terminal()
+    {
+        return false;
     }
     now_unix.saturating_sub(created) > deadline as i64
 }

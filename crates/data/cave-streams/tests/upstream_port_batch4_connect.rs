@@ -46,7 +46,7 @@ fn upstream_standalone_create_source_connector_starts_in_running() {
     let info = h
         .put_connector_config("jdbc", config("io.confluent.JdbcSourceConnector", 2), false)
         .unwrap();
-    assert_eq!(info.created, true);
+    assert!(info.created);
     assert_eq!(info.name, "jdbc");
     assert_eq!(info.tasks.len(), 2);
     assert_eq!(info.kind, TaskKind::Source);
@@ -254,7 +254,7 @@ fn upstream_distributed_assign_distributes_tasks_rendezvous() {
     // task lives on each.
     let mut w1 = 0;
     let mut w2 = 0;
-    for (_, m) in owners {
+    for m in owners.values() {
         if m == &MemberId::from("w1") {
             w1 += 1;
         } else if m == &MemberId::from("w2") {

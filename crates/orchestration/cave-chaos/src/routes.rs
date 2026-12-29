@@ -42,7 +42,7 @@ async fn health() -> Json<serde_json::Value> {
 
 async fn list_experiments(AxumState(state): AxumState<Arc<State>>) -> Json<Vec<ChaosExperiment>> {
     let mut list = state.store.list();
-    list.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    list.sort_by_key(|a| a.created_at);
     Json(list)
 }
 

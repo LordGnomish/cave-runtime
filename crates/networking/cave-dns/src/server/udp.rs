@@ -17,7 +17,7 @@ use crate::{
 use hickory_proto::op::ResponseCode;
 
 pub async fn serve(addr: String, plugins: Arc<PluginChain>) -> DnsResult<()> {
-    let socket = Arc::new(UdpSocket::bind(&addr).await.map_err(|e| DnsError::Io(e))?);
+    let socket = Arc::new(UdpSocket::bind(&addr).await.map_err(DnsError::Io)?);
     tracing::info!(addr = %addr, "UDP DNS server listening");
 
     let mut buf = vec![0u8; 4096];

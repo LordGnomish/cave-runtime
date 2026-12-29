@@ -88,67 +88,66 @@ impl KubernetesPlugin {
 
             if let Some(spec) = &svc.spec {
                 // ExternalName → CNAME
-                if let Some(ext) = &spec.external_name {
-                    if spec.type_.as_deref() == Some("ExternalName") {
-                        let target: Name = match format!("{ext}.").parse() {
-                            Ok(n) => n,
-                            Err(_) => continue,
-                        };
-                        let mut r = Record::from_rdata(
-                            fqdn.clone(),
-                            self.config.ttl,
-                            RData::CNAME(hickory_proto::rr::rdata::CNAME(target)),
-                        );
-                        r.dns_class = DNSClass::IN;
-                        store
-                            .entry((fqdn.clone(), RecordType::CNAME))
-                            .or_default()
-                            .push(r);
-                        continue;
-                    }
+                if let Some(ext) = &spec.external_name
+                    && spec.type_.as_deref() == Some("ExternalName")
+                {
+                    let target: Name = match format!("{ext}.").parse() {
+                        Ok(n) => n,
+                        Err(_) => continue,
+                    };
+                    let mut r = Record::from_rdata(
+                        fqdn.clone(),
+                        self.config.ttl,
+                        RData::CNAME(hickory_proto::rr::rdata::CNAME(target)),
+                    );
+                    r.dns_class = DNSClass::IN;
+                    store
+                        .entry((fqdn.clone(), RecordType::CNAME))
+                        .or_default()
+                        .push(r);
+                    continue;
                 }
 
                 // ClusterIP service
-                if let Some(cluster_ip) = &spec.cluster_ip {
-                    if cluster_ip != "None" && !cluster_ip.is_empty() {
-                        if let Ok(addr) = cluster_ip.parse::<IpAddr>() {
-                            let rdata = match addr {
-                                IpAddr::V4(v4) => RData::A(hickory_proto::rr::rdata::A(v4)),
-                                IpAddr::V6(v6) => RData::AAAA(hickory_proto::rr::rdata::AAAA(v6)),
-                            };
-                            let rtype = if matches!(addr, IpAddr::V4(_)) {
-                                RecordType::A
-                            } else {
-                                RecordType::AAAA
-                            };
-                            let mut r = Record::from_rdata(fqdn.clone(), self.config.ttl, rdata);
-                            r.dns_class = DNSClass::IN;
-                            store.entry((fqdn.clone(), rtype)).or_default().push(r);
-                        }
-                    }
+                if let Some(cluster_ip) = &spec.cluster_ip
+                    && cluster_ip != "None"
+                    && !cluster_ip.is_empty()
+                    && let Ok(addr) = cluster_ip.parse::<IpAddr>()
+                {
+                    let rdata = match addr {
+                        IpAddr::V4(v4) => RData::A(hickory_proto::rr::rdata::A(v4)),
+                        IpAddr::V6(v6) => RData::AAAA(hickory_proto::rr::rdata::AAAA(v6)),
+                    };
+                    let rtype = if matches!(addr, IpAddr::V4(_)) {
+                        RecordType::A
+                    } else {
+                        RecordType::AAAA
+                    };
+                    let mut r = Record::from_rdata(fqdn.clone(), self.config.ttl, rdata);
+                    r.dns_class = DNSClass::IN;
+                    store.entry((fqdn.clone(), rtype)).or_default().push(r);
                 }
 
                 // Headless service — emit endpoint IPs
-                if spec.cluster_ip.as_deref() == Some("None") {
-                    if let Ok(eps) = ep_api.get(svc_name).await {
-                        for subset in eps.subsets.unwrap_or_default() {
-                            for addr in subset.addresses.unwrap_or_default() {
-                                if let Ok(ip) = addr.ip.parse::<IpAddr>() {
-                                    let (rdata, rtype) = match ip {
-                                        IpAddr::V4(v4) => (
-                                            RData::A(hickory_proto::rr::rdata::A(v4)),
-                                            RecordType::A,
-                                        ),
-                                        IpAddr::V6(v6) => (
-                                            RData::AAAA(hickory_proto::rr::rdata::AAAA(v6)),
-                                            RecordType::AAAA,
-                                        ),
-                                    };
-                                    let mut r =
-                                        Record::from_rdata(fqdn.clone(), self.config.ttl, rdata);
-                                    r.dns_class = DNSClass::IN;
-                                    store.entry((fqdn.clone(), rtype)).or_default().push(r);
-                                }
+                if spec.cluster_ip.as_deref() == Some("None")
+                    && let Ok(eps) = ep_api.get(svc_name).await
+                {
+                    for subset in eps.subsets.unwrap_or_default() {
+                        for addr in subset.addresses.unwrap_or_default() {
+                            if let Ok(ip) = addr.ip.parse::<IpAddr>() {
+                                let (rdata, rtype) = match ip {
+                                    IpAddr::V4(v4) => {
+                                        (RData::A(hickory_proto::rr::rdata::A(v4)), RecordType::A)
+                                    }
+                                    IpAddr::V6(v6) => (
+                                        RData::AAAA(hickory_proto::rr::rdata::AAAA(v6)),
+                                        RecordType::AAAA,
+                                    ),
+                                };
+                                let mut r =
+                                    Record::from_rdata(fqdn.clone(), self.config.ttl, rdata);
+                                r.dns_class = DNSClass::IN;
+                                store.entry((fqdn.clone(), rtype)).or_default().push(r);
                             }
                         }
                     }

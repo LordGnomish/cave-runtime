@@ -276,6 +276,6 @@ mod tests {
     fn estimate_tokens_rough() {
         // "Hello world" ≈ 3 tokens, rough estimate is ok
         let t = estimate_tokens("Hello world");
-        assert!(t >= 2 && t <= 5);
+        assert!((2..=5).contains(&t));
     }
 }

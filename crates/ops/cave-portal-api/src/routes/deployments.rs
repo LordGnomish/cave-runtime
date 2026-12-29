@@ -100,7 +100,7 @@ impl DeploymentStore {
         guard
             .get(&id)
             .and_then(|history| history.last().cloned())
-            .ok_or_else(|| DeploymentsError::NotFound(id))
+            .ok_or(DeploymentsError::NotFound(id))
     }
 
     pub fn history(
@@ -175,9 +175,7 @@ impl DeploymentStore {
         Guard::operator_only().authorize(principal, None)?;
         let id = Self::make_id(tenant, app);
         let mut guard = self.inner.lock().unwrap();
-        let history = guard
-            .get_mut(&id)
-            .ok_or_else(|| DeploymentsError::NotFound(id))?;
+        let history = guard.get_mut(&id).ok_or(DeploymentsError::NotFound(id))?;
         let last = history.last_mut().unwrap();
         last.replicas_ready = ready;
         last.status = if ready >= last.replicas_desired {

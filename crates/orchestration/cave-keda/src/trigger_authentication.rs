@@ -55,10 +55,10 @@ impl TriggerAuthentication {
         self.resolved.clear();
 
         for sref in &self.secret_target_ref {
-            if let Some(map) = secret_store.get(&sref.name) {
-                if let Some(v) = map.get(&sref.key) {
-                    self.resolved.insert(sref.parameter.clone(), v.clone());
-                }
+            if let Some(map) = secret_store.get(&sref.name)
+                && let Some(v) = map.get(&sref.key)
+            {
+                self.resolved.insert(sref.parameter.clone(), v.clone());
             }
         }
         for eref in &self.env_target_ref {

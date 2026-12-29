@@ -192,21 +192,21 @@ pub fn parse_tag_value(input: &[u8]) -> Result<IngestResult, SpdxError> {
                 }
             }
             "PackageLicenseConcluded" | "PackageLicenseDeclared" => {
-                if v != "NOASSERTION" {
-                    if let Some(p) = current_pkg.as_mut() {
-                        if p.license.is_none() {
-                            p.license = Some(v.to_string());
-                        }
-                    }
+                if v != "NOASSERTION"
+                    && let Some(p) = current_pkg.as_mut()
+                    && p.license.is_none()
+                {
+                    p.license = Some(v.to_string());
                 }
             }
             "ExternalRef" => {
                 // Format: "ExternalRef: PACKAGE-MANAGER purl pkg:npm/lodash@4.17.21"
                 let parts: Vec<&str> = v.split_whitespace().collect();
-                if parts.len() >= 3 && parts[1] == "purl" {
-                    if let Some(p) = current_pkg.as_mut() {
-                        p.purl = Some(parts[2].to_string());
-                    }
+                if parts.len() >= 3
+                    && parts[1] == "purl"
+                    && let Some(p) = current_pkg.as_mut()
+                {
+                    p.purl = Some(parts[2].to_string());
                 }
             }
             _ => {}

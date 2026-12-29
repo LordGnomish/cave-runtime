@@ -112,10 +112,10 @@ impl Smt for ReplaceField {
             let mut out = BTreeMap::new();
             for (k, v) in m {
                 // Include filter (if set).
-                if let Some(inc) = &self.include {
-                    if !inc.contains(&k) {
-                        continue;
-                    }
+                if let Some(inc) = &self.include
+                    && !inc.contains(&k)
+                {
+                    continue;
                 }
                 // Exclude filter.
                 if self.exclude.contains(&k) {

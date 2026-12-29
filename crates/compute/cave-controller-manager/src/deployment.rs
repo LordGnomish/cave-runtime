@@ -348,14 +348,14 @@ fn progressing_condition(
     }
     // Deadline check — only flip to False once we have a measurable
     // last_progress timestamp AND elapsed >= deadline.
-    if let Some(t0) = last_progress_at {
-        if (now - t0) >= Duration::seconds(deadline_seconds) {
-            return RolloutCondition {
-                kind: RolloutConditionType::Progressing,
-                status: RolloutConditionStatus::False,
-                reason: RolloutReason::ProgressDeadlineExceeded,
-            };
-        }
+    if let Some(t0) = last_progress_at
+        && (now - t0) >= Duration::seconds(deadline_seconds)
+    {
+        return RolloutCondition {
+            kind: RolloutConditionType::Progressing,
+            status: RolloutConditionStatus::False,
+            reason: RolloutReason::ProgressDeadlineExceeded,
+        };
     }
     // Default: still making progress.
     RolloutCondition {

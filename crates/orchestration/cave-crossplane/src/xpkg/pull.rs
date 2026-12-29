@@ -79,10 +79,11 @@ pub fn pull_offline(path: impl AsRef<Path>) -> CrossplaneResult<PackageBundle> {
             let p = e.path();
             if p.is_file() {
                 let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
-                if ext == "yaml" && p.file_name() != Some(std::ffi::OsStr::new("manifest.yaml")) {
-                    if let Ok(s) = fs::read_to_string(&p) {
-                        manifests.push(s);
-                    }
+                if ext == "yaml"
+                    && p.file_name() != Some(std::ffi::OsStr::new("manifest.yaml"))
+                    && let Ok(s) = fs::read_to_string(&p)
+                {
+                    manifests.push(s);
                 }
             }
         }

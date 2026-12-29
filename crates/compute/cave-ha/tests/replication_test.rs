@@ -76,10 +76,10 @@ async fn wait_for_leader(handles: &[RaftHandle]) -> NodeId {
             "timed out waiting for leader"
         );
         for h in handles {
-            if let Ok(s) = h.status().await {
-                if s.role == "Leader" {
-                    return s.id;
-                }
+            if let Ok(s) = h.status().await
+                && s.role == "Leader"
+            {
+                return s.id;
             }
         }
         tokio::time::sleep(Duration::from_millis(50)).await;

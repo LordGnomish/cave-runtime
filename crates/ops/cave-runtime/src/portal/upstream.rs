@@ -274,10 +274,10 @@ async fn build_parity_index() -> HashMap<String, ParityReport> {
     // the parent directory of the manifest (which is always the crate dir).
     let mut idx = HashMap::new();
     for d in reports {
-        if let Some(crate_dir) = d.manifest_path.parent() {
-            if let Some(name) = crate_dir.file_name().and_then(|s| s.to_str()) {
-                idx.insert(name.to_string(), d.report.clone());
-            }
+        if let Some(crate_dir) = d.manifest_path.parent()
+            && let Some(name) = crate_dir.file_name().and_then(|s| s.to_str())
+        {
+            idx.insert(name.to_string(), d.report.clone());
         }
         // Fallback: the module name itself
         idx.entry(d.report.module.clone()).or_insert(d.report);
@@ -289,10 +289,10 @@ async fn build_parity_index() -> HashMap<String, ParityReport> {
 async fn ensure_last_touched() -> HashMap<String, LastTouched> {
     {
         let guard = CACHE.read().await;
-        if let Some(at) = guard.fetched_at {
-            if at.elapsed() < CACHE_TTL {
-                return guard.by_crate.clone();
-            }
+        if let Some(at) = guard.fetched_at
+            && at.elapsed() < CACHE_TTL
+        {
+            return guard.by_crate.clone();
         }
     }
     let computed = tokio::task::spawn_blocking(compute_last_touched)

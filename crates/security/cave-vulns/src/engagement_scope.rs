@@ -77,25 +77,25 @@ impl EngagementScope {
         product_id: Option<Uuid>,
         engagement_id: Option<Uuid>,
     ) -> bool {
-        if let Some(p) = self.product_id {
-            if product_id != Some(p) {
-                return false;
-            }
+        if let Some(p) = self.product_id
+            && product_id != Some(p)
+        {
+            return false;
         }
-        if let Some(e) = self.engagement_id {
-            if engagement_id != Some(e) {
-                return false;
-            }
+        if let Some(e) = self.engagement_id
+            && engagement_id != Some(e)
+        {
+            return false;
         }
-        if let Some(t) = self.test_id {
-            if f.test_id != Some(t) {
-                return false;
-            }
+        if let Some(t) = self.test_id
+            && f.test_id != Some(t)
+        {
+            return false;
         }
-        if let Some(min) = &self.min_severity {
-            if f.severity.weight() < min.weight() {
-                return false;
-            }
+        if let Some(min) = &self.min_severity
+            && f.severity.weight() < min.weight()
+        {
+            return false;
         }
         if self.only_active && !f.state.active {
             return false;

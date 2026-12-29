@@ -325,8 +325,8 @@ mod tests {
         // tenant_id invariant: selector evaluation is pure — same label set
         // for two tenants returns identical results, but the caller must
         // pre-filter by tenant.
-        let acme_pods = vec![lbls(&[("env", "prod"), ("tenant", "acme")])];
-        let globex_pods = vec![lbls(&[("env", "prod"), ("tenant", "globex")])];
+        let acme_pods = [lbls(&[("env", "prod"), ("tenant", "acme")])];
+        let globex_pods = [lbls(&[("env", "prod"), ("tenant", "globex")])];
         let acme_match = acme_pods.iter().filter(|l| sel.matches(l)).count();
         let globex_match = globex_pods.iter().filter(|l| sel.matches(l)).count();
         assert_eq!(acme_match, 1);
@@ -352,10 +352,7 @@ mod tests {
         );
         assert!(!sel.matches(&lbls(&[("env", "staging")])));
         // tenant_id invariant smoke: identical execution across tenants.
-        assert_eq!(
-            sel.matches(&lbls(&[("tenant", "acme"), ("env", "prod")])),
-            true
-        );
+        assert!(sel.matches(&lbls(&[("tenant", "acme"), ("env", "prod")])));
     }
 
     /// Upstream parity: `TestLabelSelector_In`.
@@ -463,7 +460,7 @@ mod tests {
     #[test]
     fn test_selectors_never_invent_data_outside_caller_provided_slice() {
         let sel = LabelSelector::parse("env=prod").unwrap();
-        let acme_slice = vec![
+        let acme_slice = [
             lbls(&[("env", "prod"), ("tenant", "acme")]),
             lbls(&[("env", "staging"), ("tenant", "acme")]),
         ];

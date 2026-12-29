@@ -254,10 +254,10 @@ impl<K: Hash + Eq + Clone + Ord, V: Clone> RemoteIndexCache<K, V> {
             self.data.insert(k, v);
             return;
         }
-        if self.data.len() == self.capacity {
-            if let Some(evict) = self.order.pop_front() {
-                self.data.remove(&evict);
-            }
+        if self.data.len() == self.capacity
+            && let Some(evict) = self.order.pop_front()
+        {
+            self.data.remove(&evict);
         }
         self.order.push_back(k.clone());
         self.data.insert(k, v);
@@ -344,12 +344,11 @@ impl RemoteLogManager {
         let snap = self.rmm.list_segments(partition);
         let mut removed = Vec::new();
         for m in snap {
-            if m.end_offset < min_kept_offset {
-                if self.rsm.delete_log_segment(&m.id).is_ok()
-                    && self.rmm.remove_remote_log_segment(&m.id).is_ok()
-                {
-                    removed.push(m);
-                }
+            if m.end_offset < min_kept_offset
+                && self.rsm.delete_log_segment(&m.id).is_ok()
+                && self.rmm.remove_remote_log_segment(&m.id).is_ok()
+            {
+                removed.push(m);
             }
         }
         removed

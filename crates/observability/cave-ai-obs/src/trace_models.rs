@@ -9,16 +9,12 @@ use uuid::Uuid;
 /// Status of an LLM trace.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum TraceStatus {
+    #[default]
     Success,
     Error,
     Pending,
-}
-
-impl Default for TraceStatus {
-    fn default() -> Self {
-        TraceStatus::Success
-    }
 }
 
 /// A top-level Langfuse trace: one end-to-end LLM interaction or pipeline run.

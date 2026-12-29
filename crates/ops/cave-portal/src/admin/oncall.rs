@@ -47,7 +47,7 @@ pub fn group_by_rotation(rows: &[OncallShift]) -> Vec<(String, Vec<OncallShift>)
 
 /// Shifts active at `at_unix` (start ≤ at < end). Mirrors OnCall's
 /// "who's on right now?" header.
-pub fn active_at<'a>(rows: &'a [OncallShift], at_unix: i64) -> Vec<&'a OncallShift> {
+pub fn active_at(rows: &[OncallShift], at_unix: i64) -> Vec<&OncallShift> {
     rows.iter()
         .filter(|s| s.start_unix <= at_unix && at_unix < s.end_unix)
         .collect()

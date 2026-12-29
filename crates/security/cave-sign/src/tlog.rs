@@ -42,15 +42,15 @@ pub fn verify_against_rekor(bundle: &CosignBundle, rekor: &RekorClient) -> Resul
             "rekor public key/cert diverges from bundle".into(),
         ));
     }
-    if let Some(uuid) = &bundle.rekor_uuid {
-        if uuid != &entry.uuid {
-            return Err(SignError::Tlog("rekor uuid diverges from bundle".into()));
-        }
+    if let Some(uuid) = &bundle.rekor_uuid
+        && uuid != &entry.uuid
+    {
+        return Err(SignError::Tlog("rekor uuid diverges from bundle".into()));
     }
-    if let Some(t) = bundle.rekor_integrated_time {
-        if t != entry.integrated_time {
-            return Err(SignError::Tlog("rekor integrated_time diverges".into()));
-        }
+    if let Some(t) = bundle.rekor_integrated_time
+        && t != entry.integrated_time
+    {
+        return Err(SignError::Tlog("rekor integrated_time diverges".into()));
     }
     Ok(())
 }

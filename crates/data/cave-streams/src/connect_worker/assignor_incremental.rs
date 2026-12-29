@@ -203,14 +203,13 @@ impl IncrementalConnectAssignor {
                         .insert(unit.clone());
                     to_place.push(unit.clone());
                 }
-                (Some(prev), _) if !alive.contains(prev) => {
+                (Some(prev), _)
+                    if !alive.contains(prev)
                     // Previous owner is gone. Defer-during-delay
                     // budget: hold for the rest of the window.
-                    if scheduled_delay_used_ms < self.delay_ms {
-                        deferred.insert(unit.clone());
-                    } else {
-                        to_place.push(unit.clone());
-                    }
+                    && scheduled_delay_used_ms < self.delay_ms =>
+                {
+                    deferred.insert(unit.clone());
                 }
                 (None, _) => {
                     // New unit — queue.
@@ -386,7 +385,7 @@ mod tests {
         let d1 = a.assign(&ms(&["w1", "w2"]), &desired, 0);
         // Round 2 with same desired+members — no revokes.
         let d2 = a.assign(&ms(&["w1", "w2"]), &desired, 0);
-        for (_, rep) in &d2.per_worker {
+        for rep in d2.per_worker.values() {
             assert!(rep.revoked.is_empty(), "stable round should not revoke");
             assert!(rep.assigned.is_empty(), "stable round should not assign");
         }
@@ -507,7 +506,7 @@ mod tests {
         let desired = set(vec![task("c", 0), task("c", 1), task("c", 2)]);
         a.assign(&ms(&["w1"]), &desired, 0);
         let d = a.assign(&ms(&["w1", "w2"]), &desired, 0);
-        for (_, rep) in &d.per_worker {
+        for rep in d.per_worker.values() {
             for u in &rep.revoked {
                 assert!(
                     !rep.final_set.contains(u),

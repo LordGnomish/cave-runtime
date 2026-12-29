@@ -23,7 +23,7 @@ pub fn list_all(
 ) -> Result<Vec<IcebergSnapshot>, IcebergViewError> {
     ctx.authorise(Permission::IcebergRead)?;
     let tbls = tables::list(state, ctx)?;
-    Ok(tbls.iter().flat_map(|t| derive_history(t)).collect())
+    Ok(tbls.iter().flat_map(derive_history).collect())
 }
 
 pub fn list_for_table(

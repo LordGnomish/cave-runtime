@@ -79,13 +79,13 @@ fn gate_4_parity_ratio_source_manifest() {
 fn has_kv(s: &str, key: &str, expected_value: &str) -> bool {
     for line in s.lines() {
         let l = line.trim();
-        if l.starts_with(key) {
-            if let Some(eq) = l.find('=') {
-                let v = l[eq + 1..].trim().trim_end_matches(',');
-                let v = v.split('#').next().unwrap_or(v).trim();
-                if v == expected_value {
-                    return true;
-                }
+        if l.starts_with(key)
+            && let Some(eq) = l.find('=')
+        {
+            let v = l[eq + 1..].trim().trim_end_matches(',');
+            let v = v.split('#').next().unwrap_or(v).trim();
+            if v == expected_value {
+                return true;
             }
         }
     }
@@ -191,13 +191,13 @@ fn walk_rs(dir: &Path, f: &mut dyn FnMut(&Path)) {
 fn extract_float(s: &str, key: &str) -> Option<f64> {
     for line in s.lines() {
         let l = line.trim();
-        if l.starts_with(key) {
-            if let Some(eq) = l.find('=') {
-                let v = l[eq + 1..].trim().trim_end_matches(',');
-                let v = v.split('#').next().unwrap_or(v).trim();
-                if let Ok(n) = v.parse::<f64>() {
-                    return Some(n);
-                }
+        if l.starts_with(key)
+            && let Some(eq) = l.find('=')
+        {
+            let v = l[eq + 1..].trim().trim_end_matches(',');
+            let v = v.split('#').next().unwrap_or(v).trim();
+            if let Ok(n) = v.parse::<f64>() {
+                return Some(n);
             }
         }
     }
@@ -207,13 +207,13 @@ fn extract_float(s: &str, key: &str) -> Option<f64> {
 fn extract_int(s: &str, key: &str) -> Option<i64> {
     for line in s.lines() {
         let l = line.trim();
-        if l.starts_with(key) {
-            if let Some(eq) = l.find('=') {
-                let v = l[eq + 1..].trim().trim_end_matches(',');
-                let v = v.split('#').next().unwrap_or(v).trim();
-                if let Ok(n) = v.parse::<i64>() {
-                    return Some(n);
-                }
+        if l.starts_with(key)
+            && let Some(eq) = l.find('=')
+        {
+            let v = l[eq + 1..].trim().trim_end_matches(',');
+            let v = v.split('#').next().unwrap_or(v).trim();
+            if let Ok(n) = v.parse::<i64>() {
+                return Some(n);
             }
         }
     }

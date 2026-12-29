@@ -157,13 +157,13 @@ pub fn glob_match(pattern: &str, input: &str) -> bool {
     }
     let mut cursor = 0usize;
     // First part must prefix `input` (anchored).
-    if let Some(first) = parts.first() {
-        if !first.is_empty() {
-            if !input.starts_with(first) {
-                return false;
-            }
-            cursor += first.len();
+    if let Some(first) = parts.first()
+        && !first.is_empty()
+    {
+        if !input.starts_with(first) {
+            return false;
         }
+        cursor += first.len();
     }
     for part in &parts[1..parts.len() - 1] {
         if part.is_empty() {
@@ -175,13 +175,13 @@ pub fn glob_match(pattern: &str, input: &str) -> bool {
             return false;
         }
     }
-    if let Some(last) = parts.last() {
-        if !last.is_empty() {
-            if cursor + last.len() > input.len() {
-                return false;
-            }
-            return input[cursor..].ends_with(last);
+    if let Some(last) = parts.last()
+        && !last.is_empty()
+    {
+        if cursor + last.len() > input.len() {
+            return false;
         }
+        return input[cursor..].ends_with(last);
     }
     true
 }

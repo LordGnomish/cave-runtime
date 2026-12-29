@@ -411,7 +411,7 @@ mod tests {
         }
         let entries = log.read(0, 16).unwrap();
         // 8-byte entries; first one fits unconditionally + at least one more
-        assert!(entries.len() >= 1);
+        assert!(!entries.is_empty());
         assert!(entries.len() <= 3);
     }
 

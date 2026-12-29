@@ -424,10 +424,11 @@ fn argument(tokens: &[Located], i: usize) -> Option<String> {
         if depth == 0 {
             return None;
         }
-        if depth == 1 && (at == open || is(at, ',')) {
-            if let Some(value) = literal(&tokens[at + 1..]) {
-                return Some(value);
-            }
+        if depth == 1
+            && (at == open || is(at, ','))
+            && let Some(value) = literal(&tokens[at + 1..])
+        {
+            return Some(value);
         }
     }
     None

@@ -124,39 +124,39 @@ impl CatalogStore {
 
     /// Publish a specific version.
     pub fn publish(&self, id: Uuid, version: &str) -> bool {
-        if let Some(mut entry) = self.entries.get_mut(&id) {
-            if let Some(v) = entry.versions.iter_mut().find(|v| v.version == version) {
-                v.state = VersionState::Published;
-                v.published_at = Some(Utc::now());
-                entry.published = true;
-                return true;
-            }
+        if let Some(mut entry) = self.entries.get_mut(&id)
+            && let Some(v) = entry.versions.iter_mut().find(|v| v.version == version)
+        {
+            v.state = VersionState::Published;
+            v.published_at = Some(Utc::now());
+            entry.published = true;
+            return true;
         }
         false
     }
 
     /// Deprecate a version.
     pub fn deprecate(&self, id: Uuid, version: &str, sunset_at: DateTime<Utc>) -> bool {
-        if let Some(mut entry) = self.entries.get_mut(&id) {
-            if let Some(v) = entry.versions.iter_mut().find(|v| v.version == version) {
-                v.state = VersionState::Deprecated;
-                v.deprecated = true;
-                v.sunset_at = Some(sunset_at);
-                entry.updated_at = Utc::now();
-                return true;
-            }
+        if let Some(mut entry) = self.entries.get_mut(&id)
+            && let Some(v) = entry.versions.iter_mut().find(|v| v.version == version)
+        {
+            v.state = VersionState::Deprecated;
+            v.deprecated = true;
+            v.sunset_at = Some(sunset_at);
+            entry.updated_at = Utc::now();
+            return true;
         }
         false
     }
 
     /// Retire a version.
     pub fn retire(&self, id: Uuid, version: &str) -> bool {
-        if let Some(mut entry) = self.entries.get_mut(&id) {
-            if let Some(v) = entry.versions.iter_mut().find(|v| v.version == version) {
-                v.state = VersionState::Retired;
-                entry.updated_at = Utc::now();
-                return true;
-            }
+        if let Some(mut entry) = self.entries.get_mut(&id)
+            && let Some(v) = entry.versions.iter_mut().find(|v| v.version == version)
+        {
+            v.state = VersionState::Retired;
+            entry.updated_at = Utc::now();
+            return true;
         }
         false
     }

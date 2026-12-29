@@ -43,20 +43,16 @@ impl SchemaFormat {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(Default)]
 pub enum CompatibilityLevel {
     None,
+    #[default]
     Backward,
     BackwardTransitive,
     Forward,
     ForwardTransitive,
     Full,
     FullTransitive,
-}
-
-impl Default for CompatibilityLevel {
-    fn default() -> Self {
-        Self::Backward
-    }
 }
 
 impl CompatibilityLevel {
@@ -174,6 +170,12 @@ pub struct SchemaRegistry {
     global_compatibility: std::sync::RwLock<CompatibilityLevel>,
 }
 
+impl Default for SchemaRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SchemaRegistry {
     pub fn new() -> Self {
         Self {
@@ -224,7 +226,7 @@ impl SchemaRegistry {
             id,
             version,
             subject: subject.to_string(),
-            schema: schema,
+            schema,
             schema_type,
             references,
             created_at: Utc::now(),
@@ -240,7 +242,7 @@ impl SchemaRegistry {
         self.schemas_by_id
             .get(&id)
             .map(|s| s.clone())
-            .ok_or_else(|| StreamsError::SchemaNotFound(id))
+            .ok_or(StreamsError::SchemaNotFound(id))
     }
 
     pub fn get_schema_by_version(&self, subject: &str, version: i32) -> StreamsResult<Schema> {
@@ -250,7 +252,7 @@ impl SchemaRegistry {
             .ok_or_else(|| StreamsError::SubjectNotFound(subject.to_string()))?;
         subj.get_version(version)
             .cloned()
-            .ok_or_else(|| StreamsError::SchemaNotFound(version))
+            .ok_or(StreamsError::SchemaNotFound(version))
     }
 
     pub fn get_latest_schema(&self, subject: &str) -> StreamsResult<Schema> {
@@ -292,7 +294,7 @@ impl SchemaRegistry {
             .versions
             .iter()
             .position(|s| s.version == version)
-            .ok_or_else(|| StreamsError::SchemaNotFound(version))?;
+            .ok_or(StreamsError::SchemaNotFound(version))?;
         let removed = subj.versions.remove(pos);
         Ok(removed.id)
     }

@@ -80,8 +80,8 @@ pub fn cmd_pfcount(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
         // Merge multiple keys and count
         let mut merged = HyperLogLog::new();
         for key in &args[1..] {
-            match db.get_typed(key, "string")? {
-                Some(e) => match &e.value {
+            if let Some(e) = db.get_typed(key, "string")? {
+                match &e.value {
                     Value::String(v) => {
                         if v.starts_with(HLL_MAGIC) {
                             let hll = HyperLogLog::from_bytes(v)?;
@@ -93,8 +93,7 @@ pub fn cmd_pfcount(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
                         }
                     }
                     _ => unreachable!(),
-                },
-                None => {}
+                }
             }
         }
         Ok(Resp::Integer(merged.count() as i64))
@@ -110,17 +109,16 @@ pub fn cmd_pfmerge(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     let mut merged = HyperLogLog::new();
 
     // Include destination if it exists
-    if let Some(e) = db.get_typed(&dst, "string")? {
-        if let Value::String(v) = &e.value {
-            if v.starts_with(HLL_MAGIC) {
-                merged.merge(&HyperLogLog::from_bytes(v)?);
-            }
-        }
+    if let Some(e) = db.get_typed(&dst, "string")?
+        && let Value::String(v) = &e.value
+        && v.starts_with(HLL_MAGIC)
+    {
+        merged.merge(&HyperLogLog::from_bytes(v)?);
     }
 
     for key in &args[2..] {
-        match db.get_typed(key, "string")? {
-            Some(e) => match &e.value {
+        if let Some(e) = db.get_typed(key, "string")? {
+            match &e.value {
                 Value::String(v) => {
                     if v.starts_with(HLL_MAGIC) {
                         merged.merge(&HyperLogLog::from_bytes(v)?);
@@ -131,8 +129,7 @@ pub fn cmd_pfmerge(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
                     }
                 }
                 _ => unreachable!(),
-            },
-            None => {}
+            }
         }
     }
 
@@ -299,7 +296,7 @@ fn murmur3_64(data: &[u8], seed: u64) -> u64 {
     }
 
     let tail = &data[blocks * 16..];
-    let k1: u64 = 0;
+    let _k1: u64 = 0;
     let mut k2: u64 = 0;
 
     if tail.len() >= 8 {

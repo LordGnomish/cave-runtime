@@ -46,23 +46,12 @@ impl MigrationPhase {
 }
 
 /// The migration CRD object.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct VirtualMachineInstanceMigration {
     pub name: String,
     pub namespace: Option<String>,
     pub spec: MigrationSpec,
     pub status: Option<MigrationStatus>,
-}
-
-impl Default for VirtualMachineInstanceMigration {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            namespace: None,
-            spec: MigrationSpec::default(),
-            status: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

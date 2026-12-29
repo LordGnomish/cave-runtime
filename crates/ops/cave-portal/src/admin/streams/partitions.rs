@@ -159,7 +159,7 @@ mod tests {
                 .or_default()
                 .push(r.partition_id);
         }
-        for (_, ids) in &by_topic {
+        for ids in by_topic.values() {
             let expected: Vec<u32> = (0..ids.len() as u32).collect();
             let mut sorted = ids.clone();
             sorted.sort();

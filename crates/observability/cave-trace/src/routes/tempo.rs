@@ -247,7 +247,7 @@ async fn search_traces(
     let tag_map: std::collections::HashMap<String, String> = params
         .tags
         .as_deref()
-        .map(|t| parse_tag_pairs(t))
+        .map(parse_tag_pairs)
         .unwrap_or_default();
 
     let query = TraceSearchQuery {
@@ -291,7 +291,7 @@ async fn search_traces(
 
 async fn search_with_traceql(
     query: &str,
-    state: &TraceState,
+    _state: &TraceState,
     engine: &QueryEngine,
     tenant_id: &str,
     params: &TempoSearchQuery,

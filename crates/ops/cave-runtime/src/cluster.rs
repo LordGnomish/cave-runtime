@@ -1007,15 +1007,15 @@ pub async fn status(kubeconfig_path: &Path) -> Result<()> {
     let nodes_url = format!("{}/api/v1/nodes", server.trim_end_matches('/'));
     match client.get(&nodes_url).send().await {
         Ok(resp) if resp.status().is_success() => {
-            if let Ok(body) = resp.text().await {
-                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
-                    let count = json
-                        .get("items")
-                        .and_then(|i| i.as_array())
-                        .map(|a| a.len())
-                        .unwrap_or(0);
-                    println!("Nodes:      {}", count);
-                }
+            if let Ok(body) = resp.text().await
+                && let Ok(json) = serde_json::from_str::<serde_json::Value>(&body)
+            {
+                let count = json
+                    .get("items")
+                    .and_then(|i| i.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                println!("Nodes:      {}", count);
             }
         }
         Ok(resp) => println!("Nodes:      (status {})", resp.status()),

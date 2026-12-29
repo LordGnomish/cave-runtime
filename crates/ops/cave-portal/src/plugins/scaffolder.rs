@@ -125,13 +125,13 @@ impl ScaffolderPlugin {
                         reason: "empty".into(),
                     });
                 }
-                if let Some(pat) = &tp.pattern {
-                    if !v.chars().all(|c| pat.contains(c)) {
-                        return Err(ScaffolderError::InvalidValue {
-                            param: tp.name.clone(),
-                            reason: format!("contains chars outside pattern {pat:?}"),
-                        });
-                    }
+                if let Some(pat) = &tp.pattern
+                    && !v.chars().all(|c| pat.contains(c))
+                {
+                    return Err(ScaffolderError::InvalidValue {
+                        param: tp.name.clone(),
+                        reason: format!("contains chars outside pattern {pat:?}"),
+                    });
                 }
             }
             ParamKind::Number => {

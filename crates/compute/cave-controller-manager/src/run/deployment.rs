@@ -57,11 +57,10 @@ pub fn start(ctx: &Arc<Ctx>) -> Work {
     let (to, c) = (q.clone(), Arc::downgrade(ctx));
     ctx.s.replica_sets.on_change(move |d| {
         let rs = d.object();
-        if let Delta::Updated(old, _) = d {
-            if let Some(k) = deployment_key(old).filter(|k| Some(k) != deployment_key(rs).as_ref())
-            {
-                to.add(k);
-            }
+        if let Delta::Updated(old, _) = d
+            && let Some(k) = deployment_key(old).filter(|k| Some(k) != deployment_key(rs).as_ref())
+        {
+            to.add(k);
         }
         if let Some(k) = deployment_key(rs) {
             to.add(k);
@@ -374,10 +373,10 @@ impl Rollout<'_> {
         let mut rs = (*new).clone();
         let revision = self.annotate(rs.metadata.annotations.get_or_insert_with(BTreeMap::new));
         let min_ready = self.d.spec.as_ref().and_then(|s| s.min_ready_seconds);
-        if let Some(s) = &mut rs.spec {
-            if s.min_ready_seconds.unwrap_or(0) != min_ready.unwrap_or(0) {
-                s.min_ready_seconds = min_ready;
-            }
+        if let Some(s) = &mut rs.spec
+            && s.min_ready_seconds.unwrap_or(0) != min_ready.unwrap_or(0)
+        {
+            s.min_ready_seconds = min_ready;
         }
         if rs != *new {
             let rs = self.ctx.replace(&self.ctx.s.replica_sets, &rs).await?;

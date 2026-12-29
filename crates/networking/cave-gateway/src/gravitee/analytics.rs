@@ -223,7 +223,7 @@ mod tests {
     fn test_error_rate() {
         let store = AnalyticsStore::new();
         // 70 successful, 30 errors
-        for i in 0..70 {
+        for _i in 0..70 {
             store.ingest(ApiMetric {
                 api_id: "api1".to_string(),
                 timestamp: Utc::now(),
@@ -238,7 +238,7 @@ mod tests {
                 bytes_out: 0,
             });
         }
-        for i in 0..30 {
+        for _i in 0..30 {
             store.ingest(ApiMetric {
                 api_id: "api1".to_string(),
                 timestamp: Utc::now(),
@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn test_throughput() {
         let store = AnalyticsStore::new();
-        for i in 0..60 {
+        for _i in 0..60 {
             store.ingest(ApiMetric {
                 api_id: "api1".to_string(),
                 timestamp: Utc::now(),

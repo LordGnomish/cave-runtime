@@ -330,14 +330,13 @@ impl RbacEngine {
                 continue;
             }
             for binding in &policy.bindings {
-                if binding.cave_uid == cave_uid {
-                    if binding
+                if binding.cave_uid == cave_uid
+                    && binding
                         .permissions
                         .iter()
                         .any(|p| p == permission || p == "*")
-                    {
-                        return true;
-                    }
+                {
+                    return true;
                 }
             }
         }

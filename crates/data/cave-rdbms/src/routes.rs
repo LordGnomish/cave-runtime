@@ -103,25 +103,25 @@ async fn table_info(
     Path((_db, schema, table)): Path<(String, String, String)>,
 ) -> impl IntoResponse {
     let database = state.engine.get_database().await;
-    if let Some(s) = database.schemas.get(&schema) {
-        if let Some(t) = s.tables.get(&table) {
-            let columns: Vec<_> = t
-                .columns
-                .iter()
-                .map(|c| ColumnInfo {
-                    name: c.name.clone(),
-                    type_name: c.type_name.clone(),
-                    not_null: c.not_null,
-                    primary_key: c.primary_key,
-                })
-                .collect();
-            return Json(serde_json::json!(TableInfo {
-                name: t.name.clone(),
-                columns,
-                row_count: t.row_count(),
-            }))
-            .into_response();
-        }
+    if let Some(s) = database.schemas.get(&schema)
+        && let Some(t) = s.tables.get(&table)
+    {
+        let columns: Vec<_> = t
+            .columns
+            .iter()
+            .map(|c| ColumnInfo {
+                name: c.name.clone(),
+                type_name: c.type_name.clone(),
+                not_null: c.not_null,
+                primary_key: c.primary_key,
+            })
+            .collect();
+        return Json(serde_json::json!(TableInfo {
+            name: t.name.clone(),
+            columns,
+            row_count: t.row_count(),
+        }))
+        .into_response();
     }
     (
         StatusCode::NOT_FOUND,
@@ -135,19 +135,19 @@ async fn table_rows(
     Path((_db, schema, table)): Path<(String, String, String)>,
 ) -> impl IntoResponse {
     let database = state.engine.get_database().await;
-    if let Some(s) = database.schemas.get(&schema) {
-        if let Some(t) = s.tables.get(&table) {
-            let rows: Vec<Vec<serde_json::Value>> = t
-                .rows
-                .iter()
-                .map(|row| row.iter().map(|v| v.to_json()).collect())
-                .collect();
-            return Json(serde_json::json!({
-                "rows": rows,
-                "count": rows.len()
-            }))
-            .into_response();
-        }
+    if let Some(s) = database.schemas.get(&schema)
+        && let Some(t) = s.tables.get(&table)
+    {
+        let rows: Vec<Vec<serde_json::Value>> = t
+            .rows
+            .iter()
+            .map(|row| row.iter().map(|v| v.to_json()).collect())
+            .collect();
+        return Json(serde_json::json!({
+            "rows": rows,
+            "count": rows.len()
+        }))
+        .into_response();
     }
     (
         StatusCode::NOT_FOUND,

@@ -21,8 +21,8 @@ pub fn evict_if_needed(db: &mut Db, policy: EvictionPolicy, max_memory: Option<u
     }
 
     let to_evict = (current - max) / 64 + 1; // rough estimate of keys to evict
-    let evicted = evict_keys(db, policy, to_evict);
-    evicted
+
+    evict_keys(db, policy, to_evict)
 }
 
 pub fn evict_keys(db: &mut Db, policy: EvictionPolicy, count: usize) -> usize {

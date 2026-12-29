@@ -51,17 +51,12 @@ pub struct BrokerStatus {
     pub ready: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ConditionState {
     True,
     False(String),
+    #[default]
     Unknown,
-}
-
-impl Default for ConditionState {
-    fn default() -> Self {
-        ConditionState::Unknown
-    }
 }
 
 /// One action a controller would dispatch — typed so the cave-runtime
@@ -152,13 +147,13 @@ impl Broker {
         self.set_condition("FilterReady", ConditionState::True);
 
         // Stage 5 — dead-letter sink.
-        if let Some(d) = &self.spec.delivery {
-            if let Some(dls) = &d.dead_letter_sink {
-                actions.push(ReconcileAction::EnsureDeadLetter {
-                    broker: self.metadata.name.clone(),
-                    sink: dls.clone(),
-                });
-            }
+        if let Some(d) = &self.spec.delivery
+            && let Some(dls) = &d.dead_letter_sink
+        {
+            actions.push(ReconcileAction::EnsureDeadLetter {
+                broker: self.metadata.name.clone(),
+                sink: dls.clone(),
+            });
         }
         self.set_condition("Addressable", ConditionState::True);
         actions

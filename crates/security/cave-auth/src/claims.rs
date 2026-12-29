@@ -83,18 +83,18 @@ impl RawClaims {
     /// (RFC 8705, RFC 9449); the layers of this crate do not ask for a
     /// proof of that key, so it is refused.
     pub fn to_identity(&self) -> Result<CaveIdentity, String> {
-        if let Some(typ) = &self.typ {
-            if !typ.eq_ignore_ascii_case("Bearer") {
-                return Err("typ is not the one of an access token".to_string());
-            }
+        if let Some(typ) = &self.typ
+            && !typ.eq_ignore_ascii_case("Bearer")
+        {
+            return Err("typ is not the one of an access token".to_string());
         }
         if self.cnf.is_some() {
             return Err("the token is bound to a key, which is not supported".to_string());
         }
-        if let Some(nbf) = self.nbf {
-            if nbf > Utc::now().timestamp().saturating_add(NBF_LEEWAY) {
-                return Err("the token is not valid yet".to_string());
-            }
+        if let Some(nbf) = self.nbf
+            && nbf > Utc::now().timestamp().saturating_add(NBF_LEEWAY)
+        {
+            return Err("the token is not valid yet".to_string());
         }
 
         let cave_uid = self

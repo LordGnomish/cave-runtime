@@ -23,18 +23,13 @@ pub struct ApiServerSource {
     pub status: ApiServerSourceStatus,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum EventMode {
     /// CloudEvent `data` is an ObjectReference (`apiVersion`+`kind`+`name`).
+    #[default]
     Reference,
     /// CloudEvent `data` is the full resource as JSON.
     Resource,
-}
-
-impl Default for EventMode {
-    fn default() -> Self {
-        EventMode::Reference
-    }
 }
 
 #[derive(Default, Debug, Clone)]
@@ -120,10 +115,10 @@ impl ApiServerSource {
         if !self.spec.resources.is_empty() && !self.spec.resources.contains(&pair) {
             return false;
         }
-        if let Some(ref ok) = self.spec.owner_kind {
-            if ev.owner_kind.as_deref() != Some(ok.as_str()) {
-                return false;
-            }
+        if let Some(ref ok) = self.spec.owner_kind
+            && ev.owner_kind.as_deref() != Some(ok.as_str())
+        {
+            return false;
         }
         for (k, want) in &self.spec.label_selector {
             if ev.labels.get(k).map(|s| s.as_str()) != Some(want.as_str()) {

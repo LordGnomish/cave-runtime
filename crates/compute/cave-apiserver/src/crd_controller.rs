@@ -28,19 +28,10 @@ pub enum ConversionStrategy {
     Webhook,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CustomResourceSubresources {
     pub status: bool,
     pub scale: bool,
-}
-
-impl Default for CustomResourceSubresources {
-    fn default() -> Self {
-        Self {
-            status: false,
-            scale: false,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

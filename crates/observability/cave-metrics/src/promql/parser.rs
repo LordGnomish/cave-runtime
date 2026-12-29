@@ -249,44 +249,44 @@ impl Parser {
         }
 
         // subquery: [range:step]
-        if matches!(self.peek(), Token::LBracket) {
-            if let Expr::VectorSelector(_) = &expr {
-                // Check if it's matrix or subquery
-                let saved = self.pos;
-                self.advance(); // [
-                if let Ok(range) = self.parse_duration() {
-                    if matches!(self.peek(), Token::Colon) {
-                        self.advance(); // :
-                        let step = if matches!(self.peek(), Token::RBracket) {
-                            0
-                        } else {
-                            self.parse_duration()?
-                        };
-                        self.eat(&Token::RBracket)?;
-                        let offset = if matches!(self.peek(), Token::Offset) {
-                            self.advance();
-                            Some(self.parse_duration()?)
-                        } else {
-                            None
-                        };
-                        let at = None;
-                        return Ok(Expr::Subquery(Subquery {
-                            expr: Box::new(expr),
-                            range_ms: range,
-                            step_ms: step,
-                            offset,
-                            at,
-                        }));
-                    } else if matches!(self.peek(), Token::RBracket) {
-                        self.advance(); // ]
-                        // Matrix selector
-                        return Ok(self.make_matrix(expr, range)?);
+        if matches!(self.peek(), Token::LBracket)
+            && let Expr::VectorSelector(_) = &expr
+        {
+            // Check if it's matrix or subquery
+            let saved = self.pos;
+            self.advance(); // [
+            if let Ok(range) = self.parse_duration() {
+                if matches!(self.peek(), Token::Colon) {
+                    self.advance(); // :
+                    let step = if matches!(self.peek(), Token::RBracket) {
+                        0
                     } else {
-                        self.pos = saved;
-                    }
+                        self.parse_duration()?
+                    };
+                    self.eat(&Token::RBracket)?;
+                    let offset = if matches!(self.peek(), Token::Offset) {
+                        self.advance();
+                        Some(self.parse_duration()?)
+                    } else {
+                        None
+                    };
+                    let at = None;
+                    return Ok(Expr::Subquery(Subquery {
+                        expr: Box::new(expr),
+                        range_ms: range,
+                        step_ms: step,
+                        offset,
+                        at,
+                    }));
+                } else if matches!(self.peek(), Token::RBracket) {
+                    self.advance(); // ]
+                    // Matrix selector
+                    return self.make_matrix(expr, range);
                 } else {
                     self.pos = saved;
                 }
+            } else {
+                self.pos = saved;
             }
         }
 
@@ -428,9 +428,8 @@ impl Parser {
                 self.eat(&Token::LParen)?;
                 let mut labels = Vec::new();
                 while !matches!(self.peek(), Token::RParen | Token::Eof) {
-                    match self.advance().clone() {
-                        Token::Ident(s) => labels.push(s),
-                        _ => {}
+                    if let Token::Ident(s) = self.advance().clone() {
+                        labels.push(s)
                     }
                     if matches!(self.peek(), Token::Comma) {
                         self.advance();
@@ -468,10 +467,10 @@ impl Parser {
         let mut matchers = Vec::new();
 
         // Add __name__ matcher if we have a metric name
-        if let Some(ref n) = name {
-            if !n.is_empty() {
-                matchers.push(LabelMatcher::equal("__name__", n.as_str()));
-            }
+        if let Some(ref n) = name
+            && !n.is_empty()
+        {
+            matchers.push(LabelMatcher::equal("__name__", n.as_str()));
         }
 
         // Optional label selector block

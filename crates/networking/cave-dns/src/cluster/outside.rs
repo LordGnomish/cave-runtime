@@ -97,10 +97,10 @@ impl Cache {
             let Some((key, number)) = self.order.pop_front() else {
                 break;
             };
-            if self.entries.get(&key).is_some_and(|k| k.number == number) {
-                if let Some(old) = self.entries.remove(&key) {
-                    self.bytes -= old.answer.size() + 2 * key.0.len();
-                }
+            if self.entries.get(&key).is_some_and(|k| k.number == number)
+                && let Some(old) = self.entries.remove(&key)
+            {
+                self.bytes -= old.answer.size() + 2 * key.0.len();
             }
         }
         if self.order.len() > 2 * self.most + 16 {
@@ -302,14 +302,13 @@ impl Outside {
             return Ok((ask(false).await?.ok_or_else(short)?, false));
         }
         let first = ask(true).await?;
-        if first.as_ref().is_none_or(Answer::may_not_know_edns) {
-            if let Ok(Some(answer)) = ask(false).await {
-                if !answer.may_not_know_edns() {
-                    let until = Instant::now() + WITHOUT_EDNS;
-                    self.change(server.address, |s| s.plain_until = Some(until));
-                    return Ok((answer, false));
-                }
-            }
+        if first.as_ref().is_none_or(Answer::may_not_know_edns)
+            && let Ok(Some(answer)) = ask(false).await
+            && !answer.may_not_know_edns()
+        {
+            let until = Instant::now() + WITHOUT_EDNS;
+            self.change(server.address, |s| s.plain_until = Some(until));
+            return Ok((answer, false));
         }
         Ok((first.ok_or_else(short)?, true))
     }

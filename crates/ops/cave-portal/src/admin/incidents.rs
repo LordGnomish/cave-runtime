@@ -69,7 +69,7 @@ pub fn group_by_severity(rows: &[IncidentRecord]) -> Vec<(String, usize)> {
     out
 }
 
-pub fn open_incidents<'a>(rows: &'a [IncidentRecord]) -> Vec<&'a IncidentRecord> {
+pub fn open_incidents(rows: &[IncidentRecord]) -> Vec<&IncidentRecord> {
     rows.iter().filter(|i| i.state != "Resolved").collect()
 }
 

@@ -18,20 +18,15 @@ pub struct ScaledJob {
     pub failed_jobs: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ScalingStrategy {
     /// Default — desired = queue_length
+    #[default]
     Default,
     /// Custom — desired = (queue_length - running_jobs) min(max_replicas)
     Custom,
     /// Accurate — desired = max(queue_length - pending_jobs, 0)
     Accurate,
-}
-
-impl Default for ScalingStrategy {
-    fn default() -> Self {
-        ScalingStrategy::Default
-    }
 }
 
 impl ScaledJob {

@@ -111,7 +111,7 @@ async fn http_probe(url: &str, expected_status: u16, timeout: Duration) -> (bool
         Ok(resp) => {
             let status = resp.status().as_u16();
             let success = if expected_status == 0 {
-                status >= 200 && status < 400
+                (200..400).contains(&status)
             } else {
                 status == expected_status
             };

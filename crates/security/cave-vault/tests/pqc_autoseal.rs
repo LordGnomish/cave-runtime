@@ -56,9 +56,8 @@ fn recovery_with_fewer_than_threshold_does_not_recover() {
     ];
     // Two shares cannot reconstruct a 3-of-5 secret: either an error or a
     // wrong value, but never the real master key.
-    match PqcSeal::recover_master_key(&too_few) {
-        Ok(v) => assert_ne!(v, init.master_key),
-        Err(_) => {}
+    if let Ok(v) = PqcSeal::recover_master_key(&too_few) {
+        assert_ne!(v, init.master_key)
     }
 }
 

@@ -345,13 +345,14 @@ impl ManagedDisk {
     }
 
     pub fn attach(&mut self, node: &str) -> Result<(), CloudError> {
-        if let Some(existing) = &self.attached_node {
-            if existing != node && !self.supports_multi_attach() {
-                return Err(CloudError::InvalidConfig {
-                    provider: ProviderName::Azure,
-                    reason: format!("disk {} already attached to {}", self.name, existing),
-                });
-            }
+        if let Some(existing) = &self.attached_node
+            && existing != node
+            && !self.supports_multi_attach()
+        {
+            return Err(CloudError::InvalidConfig {
+                provider: ProviderName::Azure,
+                reason: format!("disk {} already attached to {}", self.name, existing),
+            });
         }
         self.attached_node = Some(node.into());
         Ok(())

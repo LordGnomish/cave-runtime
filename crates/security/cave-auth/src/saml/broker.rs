@@ -307,7 +307,8 @@ impl SamlBroker {
         let mut a = Assertion::new(idp_entity_id, subject.name_id);
         a.subject_name_id_format = subject.name_id_format;
         a.session_index = subject.session_index;
-        for aud in [request.issuer.as_str()] {
+        {
+            let aud = request.issuer.as_str();
             a = a.with_audience(aud);
         }
         for (k, vs) in subject.attributes {
@@ -530,7 +531,7 @@ mod tests {
         {
             let mut g = b.in_flight.write().unwrap();
             for v in g.values_mut() {
-                v.created_at = v.created_at - chrono::Duration::seconds(5);
+                v.created_at -= chrono::Duration::seconds(5);
             }
         }
         b.gc();

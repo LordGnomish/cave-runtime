@@ -27,7 +27,7 @@ pub fn percent_used(b: &LiteLlmBudget) -> u8 {
     ((b.spent_usd_cents.min(b.limit_usd_cents) * 100) / b.limit_usd_cents) as u8
 }
 
-pub fn breaching<'a>(rows: &'a [LiteLlmBudget]) -> Vec<&'a LiteLlmBudget> {
+pub fn breaching(rows: &[LiteLlmBudget]) -> Vec<&LiteLlmBudget> {
     rows.iter()
         .filter(|b| percent_used(b) >= b.alert_threshold_pct)
         .collect()

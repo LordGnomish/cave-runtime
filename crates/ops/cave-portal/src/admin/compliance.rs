@@ -892,10 +892,10 @@ fn walk_rs_files(root: &Path, visit: &mut impl FnMut(&str)) {
         let path = entry.path();
         if path.is_dir() {
             walk_rs_files(&path, visit);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            if let Ok(content) = fs::read_to_string(&path) {
-                visit(&content);
-            }
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+            && let Ok(content) = fs::read_to_string(&path)
+        {
+            visit(&content);
         }
     }
 }
@@ -909,11 +909,11 @@ fn walk_rs_files_with_path(root: &Path, base: &Path, visit: &mut impl FnMut(&str
         let path = entry.path();
         if path.is_dir() {
             walk_rs_files_with_path(&path, base, visit);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            if let Ok(content) = fs::read_to_string(&path) {
-                let rel = path.strip_prefix(base).unwrap_or(&path);
-                visit(&content, rel);
-            }
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+            && let Ok(content) = fs::read_to_string(&path)
+        {
+            let rel = path.strip_prefix(base).unwrap_or(&path);
+            visit(&content, rel);
         }
     }
 }
@@ -1305,42 +1305,41 @@ pub fn read_manifest_parity(crate_name: &str) -> Option<LiveManifestParity> {
                     fill = parse_value(rest);
                 }
             }
-            if honest.is_none() {
-                if let Some(rest) = value_part.strip_prefix("honest_ratio") {
-                    honest = parse_value(rest);
-                }
+            if honest.is_none()
+                && let Some(rest) = value_part.strip_prefix("honest_ratio")
+            {
+                honest = parse_value(rest);
             }
-            if audit.is_none() {
-                if let Some(rest) = value_part.strip_prefix("last_audit") {
-                    if let Some(after_eq) = rest.split_once('=') {
-                        audit = Some(after_eq.1.trim().trim_matches('"').to_string());
-                    }
-                }
+            if audit.is_none()
+                && let Some(rest) = value_part.strip_prefix("last_audit")
+                && let Some(after_eq) = rest.split_once('=')
+            {
+                audit = Some(after_eq.1.trim().trim_matches('"').to_string());
             }
-            if mapped.is_none() {
-                if let Some(rest) = value_part.strip_prefix("mapped_count") {
-                    mapped = parse_value_u32(rest);
-                }
+            if mapped.is_none()
+                && let Some(rest) = value_part.strip_prefix("mapped_count")
+            {
+                mapped = parse_value_u32(rest);
             }
-            if partial.is_none() {
-                if let Some(rest) = value_part.strip_prefix("partial_count") {
-                    partial = parse_value_u32(rest);
-                }
+            if partial.is_none()
+                && let Some(rest) = value_part.strip_prefix("partial_count")
+            {
+                partial = parse_value_u32(rest);
             }
-            if skipped.is_none() {
-                if let Some(rest) = value_part.strip_prefix("skipped_count") {
-                    skipped = parse_value_u32(rest);
-                }
+            if skipped.is_none()
+                && let Some(rest) = value_part.strip_prefix("skipped_count")
+            {
+                skipped = parse_value_u32(rest);
             }
-            if unmapped.is_none() {
-                if let Some(rest) = value_part.strip_prefix("unmapped_count") {
-                    unmapped = parse_value_u32(rest);
-                }
+            if unmapped.is_none()
+                && let Some(rest) = value_part.strip_prefix("unmapped_count")
+            {
+                unmapped = parse_value_u32(rest);
             }
-            if total.is_none() {
-                if let Some(rest) = value_part.strip_prefix("total") {
-                    total = parse_value_u32(rest);
-                }
+            if total.is_none()
+                && let Some(rest) = value_part.strip_prefix("total")
+            {
+                total = parse_value_u32(rest);
             }
         }
     }
@@ -1494,10 +1493,10 @@ pub fn cached_snapshot_or_refresh_at(now: DateTime<Utc>, max_age: Duration) -> C
     let cell = cache_cell();
     {
         let guard = cell.lock().expect("compliance cache poisoned");
-        if let Some(entry) = guard.as_ref() {
-            if !entry.is_stale(now, max_age) {
-                return entry.snapshot.clone();
-            }
+        if let Some(entry) = guard.as_ref()
+            && !entry.is_stale(now, max_age)
+        {
+            return entry.snapshot.clone();
         }
     }
     // Cache miss or stale — walk the filesystem outside the lock so
@@ -1603,9 +1602,10 @@ fn check(b: bool) -> &'static str {
 
 /// Column the dashboard rows are sorted by. The selector is exposed
 /// in the URL (`?sort=score`); unknown values fall back to `Score`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SortKey {
     /// Worst-compliance first — the default. Drives the maintainer's eye.
+    #[default]
     Score,
     /// Highest stub indicator count first (unimpl + todo + ignored).
     StubCount,
@@ -1637,17 +1637,12 @@ impl SortKey {
     }
 }
 
-impl Default for SortKey {
-    fn default() -> Self {
-        SortKey::Score
-    }
-}
-
 /// Optional filter applied before sorting. Multiple values aren't
 /// combined — the selector is single-pick to keep the URL readable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FilterMode {
     /// Show every crate, including infra-only ones.
+    #[default]
     All,
     /// Tier-1 crates whose 4-track score is below 50 (Grade F territory).
     ScoreUnder50,
@@ -1688,12 +1683,6 @@ impl FilterMode {
             FilterMode::ManifestEmpty => "manifest_empty",
             FilterMode::ParityMeasured => "parity_measured",
         }
-    }
-}
-
-impl Default for FilterMode {
-    fn default() -> Self {
-        FilterMode::All
     }
 }
 
@@ -1888,18 +1877,18 @@ fn newest_mtime_in(root: &Path, pred: impl Fn(&Path) -> bool + Copy) -> Option<i
             let p = entry.path();
             // Skip target/, .git/, node_modules/ — large dirs no one cares about.
             if p.is_dir() {
-                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                    if matches!(name, "target" | ".git" | "node_modules") {
-                        continue;
-                    }
+                if let Some(name) = p.file_name().and_then(|n| n.to_str())
+                    && matches!(name, "target" | ".git" | "node_modules")
+                {
+                    continue;
                 }
                 walk(&p, pred, best);
                 continue;
             }
-            if pred(&p) {
-                if let Some(t) = mtime_secs(&p) {
-                    *best = Some(best.map_or(t, |cur| cur.max(t)));
-                }
+            if pred(&p)
+                && let Some(t) = mtime_secs(&p)
+            {
+                *best = Some(best.map_or(t, |cur| cur.max(t)));
             }
         }
     }
@@ -2007,9 +1996,7 @@ pub fn render_with_view_at(
         .iter()
         .map(|c| {
             let score_html = if c.infra_only {
-                format!(
-                    r#"<span class="px-2 py-1 rounded bg-gray-200 text-gray-600" title="infra-only">infra</span>"#,
-                )
+                r#"<span class="px-2 py-1 rounded bg-gray-200 text-gray-600" title="infra-only">infra</span>"#.to_string()
             } else {
                 format!(
                     r#"<span class="px-2 py-1 rounded {color}">{score}</span>"#,
@@ -2018,9 +2005,7 @@ pub fn render_with_view_at(
                 )
             };
             let parity_html = match (c.infra_only, c.parity_ratio) {
-                (true, _) => format!(
-                    r#"<span class="px-2 py-1 rounded bg-gray-200 text-gray-600" title="infra-only">infra</span>"#,
-                ),
+                (true, _) => r#"<span class="px-2 py-1 rounded bg-gray-200 text-gray-600" title="infra-only">infra</span>"#.to_string(),
                 (false, Some(r)) => {
                     let pct = (r.clamp(0.0, 1.0) * 100.0).round() as u8;
                     let tier_badge = c
@@ -2041,14 +2026,10 @@ pub fn render_with_view_at(
                         badge = tier_badge,
                     )
                 }
-                (false, None) => format!(
-                    r#"<span class="px-2 py-1 rounded bg-gray-100 text-gray-500" title="not covered by parity audit">—</span>"#,
-                ),
+                (false, None) => r#"<span class="px-2 py-1 rounded bg-gray-100 text-gray-500" title="not covered by parity audit">—</span>"#.to_string(),
             };
             let behavioral_html = match (c.infra_only, c.behavioral_parity) {
-                (true, _) => format!(
-                    r#"<span class="px-2 py-1 rounded bg-gray-200 text-gray-600" title="infra-only">infra</span>"#,
-                ),
+                (true, _) => r#"<span class="px-2 py-1 rounded bg-gray-200 text-gray-600" title="infra-only">infra</span>"#.to_string(),
                 (false, Some(r)) => {
                     let pct = (r.clamp(0.0, 1.0) * 100.0).round() as u8;
                     let detail = match (c.behavioral_ported, c.behavioral_total) {
@@ -2064,14 +2045,10 @@ pub fn render_with_view_at(
                         detail = detail,
                     )
                 }
-                (false, None) => format!(
-                    r#"<span class="px-2 py-1 rounded bg-gray-100 text-gray-500" title="too few tests of the upstream are named in parity.manifest.toml for a figure">—</span>"#,
-                ),
+                (false, None) => r#"<span class="px-2 py-1 rounded bg-gray-100 text-gray-500" title="too few tests of the upstream are named in parity.manifest.toml for a figure">—</span>"#.to_string(),
             };
             let portal_ui_html = match (c.infra_only, c.portal_ui_score.as_ref()) {
-                (true, _) => format!(
-                    r#"<span class="px-2 py-1 rounded bg-gray-200 text-gray-600" title="infra-only">infra</span>"#,
-                ),
+                (true, _) => r#"<span class="px-2 py-1 rounded bg-gray-200 text-gray-600" title="infra-only">infra</span>"#.to_string(),
                 (false, Some(&score)) => {
                     let status = c.portal_ui_status.as_deref().unwrap_or("—");
                     let priority = c.portal_ui_priority.as_deref().unwrap_or("");
@@ -2088,14 +2065,10 @@ pub fn render_with_view_at(
                         prio = prio_badge,
                     )
                 }
-                (false, None) => format!(
-                    r#"<span class="px-2 py-1 rounded bg-gray-100 text-gray-500" title="no [portal_ui] block in parity.manifest.toml">—</span>"#,
-                ),
+                (false, None) => r#"<span class="px-2 py-1 rounded bg-gray-100 text-gray-500" title="no [portal_ui] block in parity.manifest.toml">—</span>"#.to_string(),
             };
             let honest_html = match (c.infra_only, c.honest_parity_ratio, c.parity_ratio) {
-                (true, _, _) => format!(
-                    r#"<span class="px-2 py-1 rounded bg-gray-200 text-gray-600" title="infra-only">infra</span>"#,
-                ),
+                (true, _, _) => r#"<span class="px-2 py-1 rounded bg-gray-200 text-gray-600" title="infra-only">infra</span>"#.to_string(),
                 (false, Some(h), Some(p)) => {
                     let pct = (h.clamp(0.0, 1.0) * 100.0).round() as u8;
                     let drop = ((p - h).clamp(0.0, 1.0) * 100.0).round() as i32;
@@ -2126,9 +2099,7 @@ pub fn render_with_view_at(
                         pct = pct,
                     )
                 }
-                (false, None, _) => format!(
-                    r#"<span class="px-2 py-1 rounded bg-gray-100 text-gray-500" title="honest_ratio not authored — manifest lacks [[partial]] re-audit">—</span>"#,
-                ),
+                (false, None, _) => r#"<span class="px-2 py-1 rounded bg-gray-100 text-gray-500" title="honest_ratio not authored — manifest lacks [[partial]] re-audit">—</span>"#.to_string(),
             };
             vec![
                 format!(
@@ -4721,7 +4692,9 @@ priority = "P0"
         for name in top14 {
             let p =
                 read_manifest_parity(name).unwrap_or_else(|| panic!("manifest missing for {name}"));
-            let total = p.total_count.expect(&format!("{name} declares total"));
+            let total = p
+                .total_count
+                .unwrap_or_else(|| panic!("{name} declares total"));
             let mapped = p.mapped_count.unwrap_or(0);
             let partial = p.partial_count.unwrap_or(0);
             let skipped = p.skipped_count.unwrap_or(0);
@@ -4737,7 +4710,7 @@ priority = "P0"
             );
             let honest = p
                 .honest_ratio
-                .expect(&format!("{name} carries honest_ratio"));
+                .unwrap_or_else(|| panic!("{name} carries honest_ratio"));
             assert!(
                 (0.0..=1.0).contains(&honest),
                 "{name}: honest_ratio in [0,1]"

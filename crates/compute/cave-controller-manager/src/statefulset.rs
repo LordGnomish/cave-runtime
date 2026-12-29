@@ -61,18 +61,13 @@ pub fn reconcile(
 
 /// PVC retention policy. Mirrors `apps/v1.StatefulSetPersistentVolumeClaimRetentionPolicy`
 /// from upstream v1.36.0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PvcRetentionPolicy {
     /// Default: keep PVCs after pod or set deletion.
+    #[default]
     Retain,
     /// Delete the PVC when the owning resource (Pod or StatefulSet) is deleted.
     Delete,
-}
-
-impl Default for PvcRetentionPolicy {
-    fn default() -> Self {
-        Self::Retain
-    }
 }
 
 /// Volume claim template — name plus the retention policies.

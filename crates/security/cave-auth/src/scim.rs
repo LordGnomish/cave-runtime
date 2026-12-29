@@ -106,7 +106,7 @@ impl ScimUser {
     pub fn new(user_name: &str, email: Option<&str>) -> Self {
         let id = Uuid::new_v4().to_string();
         Self {
-            id: id,
+            id,
             schemas: vec![SCIM_SCHEMA_USER.to_string()],
             external_id: None,
             user_name: user_name.to_string(),

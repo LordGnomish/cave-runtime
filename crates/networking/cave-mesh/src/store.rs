@@ -171,7 +171,7 @@ impl DbMeshStorage {
     pub async fn new(pool: Arc<CavePool>) -> MeshResult<Self> {
         run_migrations(&pool, MODULE, MIGRATIONS)
             .await
-            .map_err(|e| MeshError::Storage(e))?;
+            .map_err(MeshError::Storage)?;
         info!("cave-mesh DB migrations applied");
         Ok(Self { pool })
     }

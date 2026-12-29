@@ -60,10 +60,10 @@ impl PolicyStore {
         self.inner
             .iter()
             .filter(|r| {
-                if let Some(ns) = &r.value().metadata.namespace {
-                    if ns != &pod.namespace {
-                        return false;
-                    }
+                if let Some(ns) = &r.value().metadata.namespace
+                    && ns != &pod.namespace
+                {
+                    return false;
                 }
                 r.value()
                     .spec
@@ -86,8 +86,8 @@ pub fn shared_store() -> Arc<PolicyStore> {
 /// Walk every installed policy + every kprobe selector and let the
 /// caller see which `(policy_name, FilterGroup)` pairs matched a kernel
 /// event. Used as the entry point from the observer loop in cave-runtime.
-pub fn matching_groups<'a>(
-    store: &'a PolicyStore,
+pub fn matching_groups(
+    store: &PolicyStore,
     ev: &KernelEvent,
 ) -> Vec<(String, crate::filter::FilterGroup)> {
     let mut out = Vec::new();

@@ -86,10 +86,11 @@ impl Plugin for TemplatePlugin {
 
         for tmpl in &self.templates {
             // Type filter
-            if let Some(t) = tmpl.qtype {
-                if t != qtype && qtype != RecordType::ANY {
-                    continue;
-                }
+            if let Some(t) = tmpl.qtype
+                && t != qtype
+                && qtype != RecordType::ANY
+            {
+                continue;
             }
 
             if let Some(caps) = tmpl.regex.captures(&qname) {

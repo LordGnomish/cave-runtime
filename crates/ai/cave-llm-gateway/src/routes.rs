@@ -187,16 +187,16 @@ async fn get_model(State(s): State<AppState>, Path(model): Path<String>) -> impl
 
     // Check provider models
     for provider_name in s.router.provider_names() {
-        if let Some(provider) = s.router.providers.get(&provider_name) {
-            if provider.supported_models().contains(&model) {
-                return Json(json!({
-                    "id": model,
-                    "object": "model",
-                    "created": now,
-                    "owned_by": provider_name,
-                }))
-                .into_response();
-            }
+        if let Some(provider) = s.router.providers.get(&provider_name)
+            && provider.supported_models().contains(&model)
+        {
+            return Json(json!({
+                "id": model,
+                "object": "model",
+                "created": now,
+                "owned_by": provider_name,
+            }))
+            .into_response();
         }
     }
 

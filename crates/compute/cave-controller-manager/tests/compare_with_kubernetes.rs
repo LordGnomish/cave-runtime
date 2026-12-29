@@ -176,10 +176,11 @@ impl Cluster {
             .unwrap()
             .items
         {
-            if let (Some(n), Some(g)) = (p.metadata.name, p.metadata.generate_name) {
-                if n.starts_with(&g) && n.len() == g.len() + 5 {
-                    drawn.push((n, format!("{g}X")));
-                }
+            if let (Some(n), Some(g)) = (p.metadata.name, p.metadata.generate_name)
+                && n.starts_with(&g)
+                && n.len() == g.len() + 5
+            {
+                drawn.push((n, format!("{g}X")));
             }
         }
         for r in api(&self.client, "ReplicaSet")

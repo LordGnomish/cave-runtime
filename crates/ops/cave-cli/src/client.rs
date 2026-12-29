@@ -518,17 +518,14 @@ impl ApiClient {
             // Only redirect on 503 + a parseable Location header.
             if resp.status() == StatusCode::SERVICE_UNAVAILABLE
                 && attempt < RAFT_LEADER_REDIRECT_MAX_RETRIES
+                && let Some(loc) = resp.headers().get(reqwest::header::LOCATION)
+                && let Ok(loc_str) = loc.to_str()
+                && let Some(new_base) = leader_origin(loc_str)
             {
-                if let Some(loc) = resp.headers().get(reqwest::header::LOCATION) {
-                    if let Ok(loc_str) = loc.to_str() {
-                        if let Some(new_base) = leader_origin(loc_str) {
-                            tokio::time::sleep(raft_backoff_delay(attempt)).await;
-                            attempt += 1;
-                            base = new_base;
-                            continue;
-                        }
-                    }
-                }
+                tokio::time::sleep(raft_backoff_delay(attempt)).await;
+                attempt += 1;
+                base = new_base;
+                continue;
             }
             return Ok(resp);
         }

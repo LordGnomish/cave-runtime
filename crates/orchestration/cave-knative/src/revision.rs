@@ -46,15 +46,15 @@ impl Revision {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if let Some(c) = self.spec.containerConcurrency {
-            if c < 0 {
-                return Err("containerConcurrency must be >= 0".to_string());
-            }
+        if let Some(c) = self.spec.containerConcurrency
+            && c < 0
+        {
+            return Err("containerConcurrency must be >= 0".to_string());
         }
-        if let Some(t) = self.spec.timeoutSeconds {
-            if t <= 0 {
-                return Err("timeoutSeconds must be > 0".to_string());
-            }
+        if let Some(t) = self.spec.timeoutSeconds
+            && t <= 0
+        {
+            return Err("timeoutSeconds must be > 0".to_string());
         }
         validate_template(&self.spec.template)?;
         Ok(())

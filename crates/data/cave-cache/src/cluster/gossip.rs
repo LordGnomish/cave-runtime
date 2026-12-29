@@ -161,18 +161,19 @@ fn compute_effect(msg: &GossipMessage, state: &ClusterState) -> GossipEffect {
         return GossipEffect::BumpEpoch(msg.sender_epoch);
     }
     match msg.kind {
-        GossipMessageKind::Meet => {
-            if !state.nodes.contains_key(&msg.from_node_id) && msg.from_node_id != state.myself_id {
-                let node = super::state::ClusterNode {
-                    id: msg.from_node_id.clone(),
-                    addr: msg.sender_addr.clone(),
-                    is_master: true,
-                    master_id: None,
-                    config_epoch: msg.sender_epoch,
-                    slots: Vec::new(),
-                };
-                return GossipEffect::AddNode(node);
-            }
+        GossipMessageKind::Meet
+            if !state.nodes.contains_key(&msg.from_node_id)
+                && msg.from_node_id != state.myself_id =>
+        {
+            let node = super::state::ClusterNode {
+                id: msg.from_node_id.clone(),
+                addr: msg.sender_addr.clone(),
+                is_master: true,
+                master_id: None,
+                config_epoch: msg.sender_epoch,
+                slots: Vec::new(),
+            };
+            return GossipEffect::AddNode(node);
         }
         GossipMessageKind::Fail => {
             return GossipEffect::MarkFail(String::from_utf8_lossy(&msg.payload).into_owned());

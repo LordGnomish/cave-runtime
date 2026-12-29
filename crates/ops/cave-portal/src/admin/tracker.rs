@@ -41,7 +41,7 @@ pub fn group_by_state(rows: &[TrackerIssue]) -> Vec<(String, usize)> {
     acc.into_iter().collect()
 }
 
-pub fn unassigned<'a>(rows: &'a [TrackerIssue]) -> Vec<&'a TrackerIssue> {
+pub fn unassigned(rows: &[TrackerIssue]) -> Vec<&TrackerIssue> {
     rows.iter().filter(|r| r.assignee.is_none()).collect()
 }
 

@@ -120,10 +120,10 @@ impl MetricsStore {
         q: &MetricQuery,
     ) -> Result<Vec<Series>, MetricsError> {
         Guard::cross_persona(None).authorize(principal, Some(&q.tenant))?;
-        if let (Some(f), Some(t)) = (q.from_ts, q.to_ts) {
-            if f > t {
-                return Err(MetricsError::InvalidRange { from: f, to: t });
-            }
+        if let (Some(f), Some(t)) = (q.from_ts, q.to_ts)
+            && f > t
+        {
+            return Err(MetricsError::InvalidRange { from: f, to: t });
         }
         let g = self.series.lock().unwrap();
         let mut out: Vec<Series> = g
@@ -143,15 +143,15 @@ impl MetricsStore {
                     .samples
                     .iter()
                     .filter(|smp| {
-                        if let Some(f) = q.from_ts {
-                            if smp.timestamp < f {
-                                return false;
-                            }
+                        if let Some(f) = q.from_ts
+                            && smp.timestamp < f
+                        {
+                            return false;
                         }
-                        if let Some(t) = q.to_ts {
-                            if smp.timestamp > t {
-                                return false;
-                            }
+                        if let Some(t) = q.to_ts
+                            && smp.timestamp > t
+                        {
+                            return false;
                         }
                         true
                     })
@@ -163,7 +163,7 @@ impl MetricsStore {
                 }
             })
             .collect();
-        out.sort_by(|a, b| a.id.key().cmp(&b.id.key()));
+        out.sort_by_key(|a| a.id.key());
         Ok(out)
     }
 

@@ -64,7 +64,7 @@ pub fn parse_go_duration(s: &str) -> Option<Duration> {
             's' => Duration::seconds(value),
             _ => return None,
         };
-        total = total + unit;
+        total += unit;
         num.clear();
         saw_unit = true;
     }
@@ -185,7 +185,7 @@ impl CronSchedule {
         let hour_ok = self.hour.matches(t.hour());
         let month_ok = self.month.matches(t.month());
         // chrono weekday: Mon=0..Sun=6; cron: Sun=0..Sat=6.
-        let cron_dow = (t.weekday().num_days_from_sunday()) as u32;
+        let cron_dow = t.weekday().num_days_from_sunday();
         let dom_ok = self.dom.matches(t.day());
         let dow_ok = self.dow.matches(cron_dow);
         // Vixie-cron day matching: if both DOM and DOW are restricted, OR them;

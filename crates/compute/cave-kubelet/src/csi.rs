@@ -41,34 +41,24 @@ impl AccessMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum VolumeMode {
     /// Mounted filesystem (default).
+    #[default]
     Filesystem,
     /// Raw block device (`volumeMode: Block`).
     Block,
 }
 
-impl Default for VolumeMode {
-    fn default() -> Self {
-        VolumeMode::Filesystem
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum FsGroupPolicy {
     /// CSI driver does not support fsGroup; kubelet skips application.
     None,
     /// kubelet always applies fsGroup ownership recursively.
     File,
     /// Apply fsGroup only when access mode is RWO and fsType is set.
+    #[default]
     ReadWriteOnceWithFSType,
-}
-
-impl Default for FsGroupPolicy {
-    fn default() -> Self {
-        FsGroupPolicy::ReadWriteOnceWithFSType
-    }
 }
 
 /// Whether the kubelet should apply a given fsGroup for this volume given
@@ -96,7 +86,7 @@ pub fn validate_access_mode_set(modes: &[AccessMode]) -> Result<(), CsiError> {
             "at least one access mode required".into(),
         ));
     }
-    let has_rwop = modes.iter().any(|m| *m == AccessMode::ReadWriteOncePod);
+    let has_rwop = modes.contains(&AccessMode::ReadWriteOncePod);
     if has_rwop && modes.len() > 1 {
         return Err(CsiError::InvalidArgument(
             "ReadWriteOncePod cannot be combined with other access modes".into(),

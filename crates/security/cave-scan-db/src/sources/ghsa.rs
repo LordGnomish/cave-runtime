@@ -132,10 +132,10 @@ fn collapse_range(rs: &[GhsaRange]) -> (String, String) {
     let mut fix = String::new();
     for r in rs {
         for e in &r.events {
-            if let Some(i) = &e.introduced {
-                if intro.is_empty() {
-                    intro = i.clone();
-                }
+            if let Some(i) = &e.introduced
+                && intro.is_empty()
+            {
+                intro = i.clone();
             }
             if let Some(f) = &e.fixed {
                 fix = f.clone();

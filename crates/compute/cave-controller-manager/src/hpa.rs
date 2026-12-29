@@ -50,7 +50,7 @@ pub fn desired_replicas(spec: &HpaSpec, status: &HpaStatus) -> Result<u32, Contr
     let m = status.current_cpu_utilization_pct as u64;
     let t = spec.target_cpu_utilization_pct as u64;
     // ceil(cur * m / t)
-    let desired = (cur * m + t - 1) / t;
+    let desired = (cur * m).div_ceil(t);
     let clamped = desired.clamp(spec.min_replicas as u64, spec.max_replicas as u64) as u32;
     Ok(clamped)
 }

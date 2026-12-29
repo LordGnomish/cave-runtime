@@ -11,7 +11,7 @@ use crate::resp::Resp;
 use crate::types::{Entry, Value, bytes_to_f64, bytes_to_i64, f64_to_bytes, i64_to_bytes};
 
 pub fn cmd_hset(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
-    if args.len() < 4 || (args.len() - 2) % 2 != 0 {
+    if args.len() < 4 || !(args.len() - 2).is_multiple_of(2) {
         return Err(CacheError::wrong_arity("hset"));
     }
     let key = args[1].clone();
@@ -48,7 +48,7 @@ pub fn cmd_hset(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
 }
 
 pub fn cmd_hmset(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
-    if args.len() < 4 || (args.len() - 2) % 2 != 0 {
+    if args.len() < 4 || !(args.len() - 2).is_multiple_of(2) {
         return Err(CacheError::wrong_arity("hmset"));
     }
     cmd_hset(args, db)?;
@@ -311,7 +311,7 @@ pub fn cmd_hrandfield(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     } else {
         None
     };
-    let withvalues = args.len() >= 4 && args[3].to_ascii_uppercase() == b"WITHVALUES";
+    let withvalues = args.len() >= 4 && args[3].eq_ignore_ascii_case(b"WITHVALUES");
 
     match db.get_typed(&args[1], "hash")? {
         Some(e) => match &e.value {
@@ -397,10 +397,10 @@ pub fn cmd_hscan(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
             Value::Hash(hash) => {
                 let mut items = Vec::new();
                 for (k, v) in hash.iter().take(count) {
-                    if let Some(pat) = pattern {
-                        if !crate::db::glob_match(pat, k) {
-                            continue;
-                        }
+                    if let Some(pat) = pattern
+                        && !crate::db::glob_match(pat, k)
+                    {
+                        continue;
                     }
                     items.push(Resp::BulkString(Some(k.clone())));
                     items.push(Resp::BulkString(Some(v.clone())));

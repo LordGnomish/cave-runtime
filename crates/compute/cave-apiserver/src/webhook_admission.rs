@@ -44,43 +44,31 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+#[derive(Default)]
 pub enum FailurePolicyType {
+    #[default]
     Fail,
     Ignore,
 }
 
-impl Default for FailurePolicyType {
-    fn default() -> Self {
-        FailurePolicyType::Fail
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+#[derive(Default)]
 pub enum SideEffectClass {
+    #[default]
     Unknown,
     None,
     Some,
     NoneOnDryRun,
 }
 
-impl Default for SideEffectClass {
-    fn default() -> Self {
-        SideEffectClass::Unknown
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+#[derive(Default)]
 pub enum ReinvocationPolicyType {
+    #[default]
     Never,
     IfNeeded,
-}
-
-impl Default for ReinvocationPolicyType {
-    fn default() -> Self {
-        ReinvocationPolicyType::Never
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,16 +80,12 @@ pub enum MatchPolicyType {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+#[derive(Default)]
 pub enum ScopeType {
+    #[default]
     All,
     Cluster,
     Namespaced,
-}
-
-impl Default for ScopeType {
-    fn default() -> Self {
-        ScopeType::All
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

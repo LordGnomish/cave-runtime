@@ -206,15 +206,15 @@ impl LogStore {
             .iter()
             .rev()
             .filter(|e| e.tenant == q.tenant)
-            .filter(|e| q.app.as_deref().map_or(true, |a| e.app == a))
-            .filter(|e| q.instance.as_deref().map_or(true, |i| e.instance == i))
-            .filter(|e| q.min_level.map_or(true, |min| e.level.rank() >= min.rank()))
+            .filter(|e| q.app.as_deref().is_none_or(|a| e.app == a))
+            .filter(|e| q.instance.as_deref().is_none_or(|i| e.instance == i))
+            .filter(|e| q.min_level.is_none_or(|min| e.level.rank() >= min.rank()))
             .filter(|e| {
                 q.contains
                     .as_deref()
-                    .map_or(true, |needle| e.message.contains(needle))
+                    .is_none_or(|needle| e.message.contains(needle))
             })
-            .filter(|e| q.since_id.map_or(true, |s| e.id > s))
+            .filter(|e| q.since_id.is_none_or(|s| e.id > s))
             .take(limit)
             .cloned()
             .collect();

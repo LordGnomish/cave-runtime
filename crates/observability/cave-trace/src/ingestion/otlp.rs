@@ -280,10 +280,10 @@ fn any_value_to_tag(v: &AnyValue) -> TagValue {
         if let Some(i) = n.as_i64() {
             return TagValue::Int(i);
         }
-        if let Some(s) = n.as_str() {
-            if let Ok(i) = s.parse::<i64>() {
-                return TagValue::Int(i);
-            }
+        if let Some(s) = n.as_str()
+            && let Ok(i) = s.parse::<i64>()
+        {
+            return TagValue::Int(i);
         }
     }
     if let Some(bs) = &v.bytes_value {

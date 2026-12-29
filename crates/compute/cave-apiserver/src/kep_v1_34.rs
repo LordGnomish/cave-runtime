@@ -114,15 +114,11 @@ fn failure_in_changed_subtree(field: &str, changed: &HashSet<String>) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+#[derive(Default)]
 pub enum ResourceResizeRestartPolicy {
+    #[default]
     NotRequired,
     RestartContainer,
-}
-
-impl Default for ResourceResizeRestartPolicy {
-    fn default() -> Self {
-        ResourceResizeRestartPolicy::NotRequired
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

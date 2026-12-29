@@ -64,10 +64,10 @@ fn tenant_from_headers(headers: &HeaderMap) -> String {
 /// Parse a Loki time parameter (RFC3339, Unix seconds float, or Unix nanoseconds string).
 fn parse_time_param(s: &str) -> Option<i64> {
     // Unix nanoseconds (large integer string)
-    if s.len() > 13 {
-        if let Ok(ns) = s.parse::<i64>() {
-            return Some(ns);
-        }
+    if s.len() > 13
+        && let Ok(ns) = s.parse::<i64>()
+    {
+        return Some(ns);
     }
     // Unix seconds (possibly with fractional part)
     if let Ok(f) = s.parse::<f64>() {
@@ -89,7 +89,8 @@ fn step_to_ns(step: &str) -> i64 {
     let (n_str, suffix) =
         step.split_at(step.find(|c: char| c.is_alphabetic()).unwrap_or(step.len()));
     let base: f64 = n_str.parse().unwrap_or(1.0);
-    let ns = match suffix {
+
+    match suffix {
         "ns" => base as i64,
         "us" => (base * 1_000.0) as i64,
         "ms" => (base * 1_000_000.0) as i64,
@@ -98,8 +99,7 @@ fn step_to_ns(step: &str) -> i64 {
         "h" => (base * 3_600_000_000_000.0) as i64,
         "d" => (base * 86_400_000_000_000.0) as i64,
         _ => 1_000_000_000, // default 1s
-    };
-    ns
+    }
 }
 
 // ── Error responses ───────────────────────────────────────────────────────────

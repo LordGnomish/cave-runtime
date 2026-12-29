@@ -236,10 +236,10 @@ fn follow(
             *into.lock().unwrap() += &format!("{line}\n");
             let entry: Value = serde_json::from_str(&line).unwrap_or_default();
             let fields = &entry["fields"];
-            if let Some(listens) = &listens {
-                if fields["message"] == "CAVE Runtime listening" {
-                    let _ = listens.send(fields["address"].as_str().map(str::to_owned));
-                }
+            if let Some(listens) = &listens
+                && fields["message"] == "CAVE Runtime listening"
+            {
+                let _ = listens.send(fields["address"].as_str().map(str::to_owned));
             }
         }
     })

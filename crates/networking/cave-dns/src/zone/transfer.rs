@@ -116,12 +116,12 @@ pub async fn check_serial(zone: &Zone, master: SocketAddr) -> DnsResult<Option<u
 
     let resp = parse_message(&buf)?;
     for record in &resp.answers {
-        if record.record_type() == RecordType::SOA {
-            if let hickory_proto::rr::RData::SOA(soa) = &record.data {
-                let master_serial = soa.serial;
-                if master_serial != zone.serial() {
-                    return Ok(Some(master_serial));
-                }
+        if record.record_type() == RecordType::SOA
+            && let hickory_proto::rr::RData::SOA(soa) = &record.data
+        {
+            let master_serial = soa.serial;
+            if master_serial != zone.serial() {
+                return Ok(Some(master_serial));
             }
         }
     }

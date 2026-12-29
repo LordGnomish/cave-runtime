@@ -461,7 +461,7 @@ mod tests {
     fn rate_limiting_allows_burst() {
         let s = RateLimitingSampler::new(10.0);
         let sampled: usize = (0..10)
-            .filter(|i| s.should_sample(*i as u128, &stub_span(*i)).is_sample())
+            .filter(|i| s.should_sample((*i), &stub_span(*i)).is_sample())
             .count();
         assert_eq!(sampled, 10);
     }

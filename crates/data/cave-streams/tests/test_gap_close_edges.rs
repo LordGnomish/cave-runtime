@@ -261,7 +261,7 @@ fn kafka_error_code_unmapped_variants_return_minus_one() {
 
 #[test]
 fn io_error_can_be_wrapped_via_from() {
-    let io = std::io::Error::new(std::io::ErrorKind::Other, "boom");
+    let io = std::io::Error::other("boom");
     let e: StreamsError = io.into();
     assert!(format!("{}", e).contains("boom"));
 }

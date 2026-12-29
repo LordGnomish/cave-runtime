@@ -214,7 +214,7 @@ impl<'a> Lexer<'a> {
                 '.' => {
                     self.advance();
                     // read dotted path
-                    let start = self.pos;
+                    let _start = self.pos;
                     let ident = self
                         .read_while(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '-');
                     Token::DotIdent(ident.to_owned())
@@ -259,7 +259,7 @@ impl<'a> Lexer<'a> {
                     if c == '-' {
                         self.advance();
                     }
-                    let int_part = self.read_while(|c| c.is_ascii_digit());
+                    let _int_part = self.read_while(|c| c.is_ascii_digit());
                     let is_float = self.peek() == Some('.');
                     if is_float {
                         self.advance();

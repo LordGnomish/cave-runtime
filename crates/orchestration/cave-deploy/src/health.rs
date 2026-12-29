@@ -41,6 +41,12 @@ impl ResourceKey {
     }
 }
 
+impl Default for HealthCheckRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl HealthCheckRegistry {
     pub fn new() -> Self {
         let mut reg = Self {
@@ -203,7 +209,7 @@ pub fn check_statefulset(resource: &serde_json::Value) -> HealthCondition {
         .get("readyReplicas")
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
-    let current = status
+    let _current = status
         .get("currentReplicas")
         .and_then(|v| v.as_i64())
         .unwrap_or(0);

@@ -597,13 +597,13 @@ impl HetznerInventory {
                 name: fip.ip.clone(),
             });
         }
-        if let Some(existing) = fip.server_id {
-            if existing != server_id {
-                return Err(CloudError::InvalidConfig {
-                    provider: ProviderName::Hetzner,
-                    reason: format!("floating ip {} already assigned to {}", fip.ip, existing),
-                });
-            }
+        if let Some(existing) = fip.server_id
+            && existing != server_id
+        {
+            return Err(CloudError::InvalidConfig {
+                provider: ProviderName::Hetzner,
+                reason: format!("floating ip {} already assigned to {}", fip.ip, existing),
+            });
         }
         fip.server_id = Some(server_id);
         Ok(())
@@ -710,13 +710,13 @@ impl HetznerInventory {
                 });
             }
         }
-        if let Some(nid) = req.network_id {
-            if !self.networks.contains_key(&nid) {
-                return Err(CloudError::Upstream {
-                    provider: ProviderName::Hetzner,
-                    reason: format!("network {nid} not found"),
-                });
-            }
+        if let Some(nid) = req.network_id
+            && !self.networks.contains_key(&nid)
+        {
+            return Err(CloudError::Upstream {
+                provider: ProviderName::Hetzner,
+                reason: format!("network {nid} not found"),
+            });
         }
         let id = self.alloc_id();
         Ok(ServerCreated {

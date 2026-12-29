@@ -32,7 +32,7 @@ pub fn tsdb_status(
     let head_chunks = head_samples / 120 + targets.len() as u64;
     let symbol_table_size_bytes = head_series.saturating_mul(48); // 48 B / interned string (rough)
     let wal_size_bytes = head_samples.saturating_mul(16); // 16 B / sample
-    let blocks_loaded = (targets.iter().map(|t| t.retention_days).max().unwrap_or(0) / 2) as u32;
+    let blocks_loaded = targets.iter().map(|t| t.retention_days).max().unwrap_or(0) / 2;
     let avg_retention_days = if targets.is_empty() {
         0
     } else {

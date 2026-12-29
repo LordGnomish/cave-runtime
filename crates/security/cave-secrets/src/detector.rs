@@ -240,10 +240,10 @@ pub fn scan_filtered(content: &str, filename: &str, detectors: &[SecretDetector]
 /// detectors we use the regex match itself; otherwise the whole line is the
 /// candidate (the extractor in `falsepositives` strips the `key=` prefix).
 fn secret_candidate<'a>(detector: &str, line: &'a str, detectors: &[SecretDetector]) -> &'a str {
-    if let Some(det) = detectors.iter().find(|d| d.name == detector) {
-        if let Some(m) = det.pattern.find(line) {
-            return m.as_str();
-        }
+    if let Some(det) = detectors.iter().find(|d| d.name == detector)
+        && let Some(m) = det.pattern.find(line)
+    {
+        return m.as_str();
     }
     line
 }
@@ -616,7 +616,7 @@ mod tests {
         // (aws-access-key + possibly high-entropy if the line is long enough).
         let content = "secret_aws_key_AKIAIOSFODNN7EXAMPLE_padding_padding_extra";
         let findings = scan(content, "x.env", &detectors);
-        assert!(findings.len() >= 1);
+        assert!(!findings.is_empty());
     }
 
     #[test]

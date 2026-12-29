@@ -50,6 +50,12 @@ pub struct LeaseStore {
     pub leases: HashMap<String, LeaseEntry>,
 }
 
+impl Default for LeaseStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl LeaseStore {
     pub fn new() -> Self {
         Self {

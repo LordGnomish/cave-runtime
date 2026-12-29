@@ -427,7 +427,7 @@ mod tests {
         assert_eq!(r.owner_of(&k, "spec.strategy").as_deref(), Some("kubectl"));
         assert_eq!(r.owner_of(&k, "spec.replicas").as_deref(), Some("argo-cd"));
         // tenant_id invariant: still scoped to acme.
-        assert!(r.entries(&k).len() >= 1);
+        assert!(!r.entries(&k).is_empty());
     }
 
     /// Upstream parity: `TestApply_ConflictsListAllOverlaps`.

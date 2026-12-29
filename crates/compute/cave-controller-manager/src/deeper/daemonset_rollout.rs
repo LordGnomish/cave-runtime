@@ -41,10 +41,10 @@ pub struct Toleration {
 
 /// True if `tol` tolerates `taint`. Mirrors `Toleration.ToleratesTaint`.
 pub fn toleration_tolerates_taint(tol: &Toleration, taint: &Taint) -> bool {
-    if let Some(e) = tol.effect {
-        if e != taint.effect {
-            return false;
-        }
+    if let Some(e) = tol.effect
+        && e != taint.effect
+    {
+        return false;
     }
     match tol.operator {
         TolerationOp::Exists => match &tol.key {

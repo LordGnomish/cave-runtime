@@ -36,6 +36,12 @@ pub struct RoundRobin {
     cursor: AtomicUsize,
 }
 
+impl Default for RoundRobin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RoundRobin {
     pub fn new() -> Self {
         Self {
@@ -65,6 +71,12 @@ impl RoundRobin {
 
 pub struct LeastConnections {
     pub counts: Arc<dashmap::DashMap<uuid::Uuid, usize>>,
+}
+
+impl Default for LeastConnections {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl LeastConnections {

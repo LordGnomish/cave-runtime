@@ -164,7 +164,7 @@ fn cron_token_matches(token: &str, value: u32, min: u32, max: u32) -> bool {
             if step == 0 {
                 return false;
             }
-            return value >= min && value <= max && (value - min) % step == 0;
+            return value >= min && value <= max && (value - min).is_multiple_of(step);
         }
         return false;
     }

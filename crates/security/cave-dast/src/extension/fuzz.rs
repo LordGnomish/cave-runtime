@@ -158,7 +158,7 @@ fn md5_hex(input: &[u8]) -> String {
     // Minimal MD5 implementation — used for fuzzing payload obfuscation
     // (MD5 is **NOT** used for any security-sensitive purpose here).
     fn left_rotate(x: u32, c: u32) -> u32 {
-        (x << c) | (x >> (32 - c))
+        x.rotate_left(c)
     }
     let s: [u32; 64] = [
         7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,

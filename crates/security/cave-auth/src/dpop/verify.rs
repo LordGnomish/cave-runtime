@@ -104,10 +104,10 @@ pub fn verify_proof(
         });
     }
     // Step 5: cnf.jkt + ath
-    if let Some(jkt) = cfg.expected_jkt {
-        if !ct_eq(jkt.as_bytes(), jkt_thumbprint(&proof.header.jwk).as_bytes()) {
-            return Err(DpopVerifyError::JktMismatch);
-        }
+    if let Some(jkt) = cfg.expected_jkt
+        && !ct_eq(jkt.as_bytes(), jkt_thumbprint(&proof.header.jwk).as_bytes())
+    {
+        return Err(DpopVerifyError::JktMismatch);
     }
     match (cfg.bound_access_token, &proof.payload.ath) {
         (Some(token), Some(ath_in_proof)) => {

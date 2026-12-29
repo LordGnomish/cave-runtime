@@ -159,13 +159,13 @@ fn walk_rs(dir: &Path, f: &mut dyn FnMut(&Path)) {
 fn has_kv(s: &str, key: &str, expected: &str) -> bool {
     for line in s.lines() {
         let l = line.trim();
-        if l.starts_with(key) {
-            if let Some(eq) = l.find('=') {
-                let v = l[eq + 1..].trim().trim_end_matches(',');
-                let v = v.split('#').next().unwrap_or(v).trim();
-                if v == expected {
-                    return true;
-                }
+        if l.starts_with(key)
+            && let Some(eq) = l.find('=')
+        {
+            let v = l[eq + 1..].trim().trim_end_matches(',');
+            let v = v.split('#').next().unwrap_or(v).trim();
+            if v == expected {
+                return true;
             }
         }
     }

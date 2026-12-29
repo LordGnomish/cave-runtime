@@ -58,7 +58,7 @@ fn read_back_role_after_insert() {
     store.roles.insert("svc".into(), role("svc", true));
     let r = store.roles.get("svc").expect("role present");
     assert_eq!(r.role_name, "svc");
-    assert_eq!(r.bind_secret_id, true);
+    assert!(r.bind_secret_id);
 }
 
 /// Cite: openbao `builtin/credential/approle/path_role.go:1858`

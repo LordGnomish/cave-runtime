@@ -308,8 +308,8 @@ mod tests {
         }
         let resp = cli
             .range(&RangeRequest {
-                key: dt(tenant_id, "").into(),
-                range_end: Some(dt(tenant_id, "~").into()),
+                key: dt(tenant_id, ""),
+                range_end: Some(dt(tenant_id, "~")),
                 limit: None,
                 revision: None,
                 keys_only: false,

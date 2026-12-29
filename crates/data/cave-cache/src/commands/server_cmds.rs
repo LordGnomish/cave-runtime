@@ -69,9 +69,9 @@ pub fn cmd_hello(args: &[Vec<u8>], resp_version: u8, client_id: u64) -> CacheRes
     };
 
     if new_version != 2 && new_version != 3 {
-        return Err(CacheError::generic(format!(
-            "NOPROTO unsupported protocol version"
-        )));
+        return Err(CacheError::generic(
+            "NOPROTO unsupported protocol version".to_string(),
+        ));
     }
 
     let server_info = hello_response(new_version, client_id);
@@ -172,7 +172,7 @@ pub fn cmd_info_response(state: &ServerState, section: Option<&str>, config: &Co
         match sec {
             "server" => {
                 info.push_str("# Server\r\n");
-                info.push_str(&format!("redis_version:7.2.0\r\n"));
+                info.push_str("redis_version:7.2.0\r\n");
                 info.push_str("redis_git_sha1:00000000\r\n");
                 info.push_str("redis_git_dirty:0\r\n");
                 info.push_str("redis_build_id:cave-cache\r\n");
@@ -517,7 +517,7 @@ fn config_to_pairs(config: &Config) -> Vec<(String, String)> {
 }
 
 pub fn cmd_config_set(args: &[Vec<u8>], config: &mut Config) -> CacheResult<Resp> {
-    if args.len() < 4 || (args.len() - 2) % 2 != 0 {
+    if args.len() < 4 || !(args.len() - 2).is_multiple_of(2) {
         return Err(CacheError::wrong_arity("config set"));
     }
     let mut i = 2;

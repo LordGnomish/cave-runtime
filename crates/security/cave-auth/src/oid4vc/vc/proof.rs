@@ -178,15 +178,15 @@ pub fn verify_credential(
         ));
     }
     let now = chrono::Utc::now();
-    if let Some(from) = &vc.valid_from {
-        if now < timestamp("validFrom", from)? {
-            return Err(Oid4vcError::Signature("not valid yet".into()));
-        }
+    if let Some(from) = &vc.valid_from
+        && now < timestamp("validFrom", from)?
+    {
+        return Err(Oid4vcError::Signature("not valid yet".into()));
     }
-    if let Some(until) = &vc.valid_until {
-        if now >= timestamp("validUntil", until)? {
-            return Err(Oid4vcError::Signature("not valid any more".into()));
-        }
+    if let Some(until) = &vc.valid_until
+        && now >= timestamp("validUntil", until)?
+    {
+        return Err(Oid4vcError::Signature("not valid any more".into()));
     }
     Ok(())
 }

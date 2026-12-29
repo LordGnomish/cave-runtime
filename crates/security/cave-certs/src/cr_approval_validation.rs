@@ -130,23 +130,23 @@ pub fn validate_update_cr_approval_condition(
     let old_approved = get_cr_condition(old_cr_conds, CrConditionType::Approved);
 
     // Cite: certificaterequest.go:184-189.
-    if let Some(old_approved) = old_approved {
-        if Some(old_approved) != get_cr_condition(new_cr_conds, CrConditionType::Approved) {
-            el.push(ValidationError {
-                field: fld.to_string(),
-                message: "'Approved' condition may not be modified once set".to_string(),
-            });
-        }
+    if let Some(old_approved) = old_approved
+        && Some(old_approved) != get_cr_condition(new_cr_conds, CrConditionType::Approved)
+    {
+        el.push(ValidationError {
+            field: fld.to_string(),
+            message: "'Approved' condition may not be modified once set".to_string(),
+        });
     }
 
     // Cite: certificaterequest.go:191-196.
-    if let Some(old_denied) = old_denied {
-        if Some(old_denied) != get_cr_condition(new_cr_conds, CrConditionType::Denied) {
-            el.push(ValidationError {
-                field: fld.to_string(),
-                message: "'Denied' condition may not be modified once set".to_string(),
-            });
-        }
+    if let Some(old_denied) = old_denied
+        && Some(old_denied) != get_cr_condition(new_cr_conds, CrConditionType::Denied)
+    {
+        el.push(ValidationError {
+            field: fld.to_string(),
+            message: "'Denied' condition may not be modified once set".to_string(),
+        });
     }
 
     // Cite: certificaterequest.go:198 — append base approval validation.

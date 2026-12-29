@@ -87,28 +87,29 @@ pub fn suggest_for_crate(c: &CrateCompliance) -> Vec<QuickAction> {
             href: format!("/admin/quickaction/audit_and_fill?crate={}", c.name),
         });
     }
-    if let Some(r) = c.parity_ratio {
-        if r < 0.5 && !c.infra_only {
-            out.push(QuickAction {
-                crate_name: c.name.clone(),
-                kind: QuickActionKind::OpenPortTemplate,
-                reason: format!("Parity ratio {r:.2} < 0.50 — port more upstream surface"),
-                href: format!("/admin/quickaction/open_port_template?crate={}", c.name),
-            });
-        }
+    if let Some(r) = c.parity_ratio
+        && r < 0.5
+        && !c.infra_only
+    {
+        out.push(QuickAction {
+            crate_name: c.name.clone(),
+            kind: QuickActionKind::OpenPortTemplate,
+            reason: format!("Parity ratio {r:.2} < 0.50 — port more upstream surface"),
+            href: format!("/admin/quickaction/open_port_template?crate={}", c.name),
+        });
     }
-    if let Some(status) = c.portal_ui_status.as_deref() {
-        if status == "scaffold" {
-            out.push(QuickAction {
-                crate_name: c.name.clone(),
-                kind: QuickActionKind::GenerateBackstageTemplate,
-                reason: format!("Portal UI status = scaffold — generate template"),
-                href: format!(
-                    "/admin/quickaction/generate_backstage_template?crate={}",
-                    c.name
-                ),
-            });
-        }
+    if let Some(status) = c.portal_ui_status.as_deref()
+        && status == "scaffold"
+    {
+        out.push(QuickAction {
+            crate_name: c.name.clone(),
+            kind: QuickActionKind::GenerateBackstageTemplate,
+            reason: "Portal UI status = scaffold — generate template".to_string(),
+            href: format!(
+                "/admin/quickaction/generate_backstage_template?crate={}",
+                c.name
+            ),
+        });
     }
     out
 }

@@ -200,16 +200,16 @@ pub struct PrimaryIp {
 
 impl PrimaryIp {
     pub fn assign(&mut self, server_id: u64) -> Result<(), CloudError> {
-        if let Some(existing) = self.assignee_server_id {
-            if existing != server_id {
-                return Err(CloudError::InvalidConfig {
-                    provider: ProviderName::Hetzner,
-                    reason: format!(
-                        "primary ip {} already assigned to {}",
-                        self.address, existing
-                    ),
-                });
-            }
+        if let Some(existing) = self.assignee_server_id
+            && existing != server_id
+        {
+            return Err(CloudError::InvalidConfig {
+                provider: ProviderName::Hetzner,
+                reason: format!(
+                    "primary ip {} already assigned to {}",
+                    self.address, existing
+                ),
+            });
         }
         self.assignee_server_id = Some(server_id);
         Ok(())

@@ -282,13 +282,13 @@ impl ConnectRestAdmin {
 
         // BadRequestException parity: config name mismatch
         // (`checkAndPutConnectorConfigName`).
-        if let Some(in_config) = config.get("name") {
-            if in_config != &normalised {
-                return Err(CreateError::InvalidName(format!(
-                    "Connector name configuration ({}) doesn't match connector name in URI ({})",
-                    in_config, normalised
-                )));
-            }
+        if let Some(in_config) = config.get("name")
+            && in_config != &normalised
+        {
+            return Err(CreateError::InvalidName(format!(
+                "Connector name configuration ({}) doesn't match connector name in URI ({})",
+                in_config, normalised
+            )));
         }
         config.insert("name".into(), normalised.clone());
 

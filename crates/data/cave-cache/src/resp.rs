@@ -99,7 +99,7 @@ pub async fn parse_resp(reader: &mut Reader) -> CacheResult<Resp> {
     if n == 0 {
         return Err(CacheError::Protocol("Connection closed".into()));
     }
-    let line = line.trim_end_matches(|c| c == '\r' || c == '\n');
+    let line = line.trim_end_matches(['\r', '\n']);
     if line.is_empty() {
         return Err(CacheError::Protocol("Empty line".into()));
     }

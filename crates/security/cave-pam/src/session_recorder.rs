@@ -95,11 +95,9 @@ impl SessionRecording {
 
         // Track lifecycle timestamps.
         match &event.kind {
-            SessionEventKind::SessionStart => {
-                if self.started_at.is_none() {
-                    self.started_at = Some(now);
-                    self.user_id = Some(event.actor);
-                }
+            SessionEventKind::SessionStart if self.started_at.is_none() => {
+                self.started_at = Some(now);
+                self.user_id = Some(event.actor);
             }
             SessionEventKind::SessionEnd => {
                 self.ended_at = Some(now);

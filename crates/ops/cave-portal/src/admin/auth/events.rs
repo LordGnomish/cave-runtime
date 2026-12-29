@@ -43,7 +43,7 @@ pub fn list_events(state: &AdminState, ctx: &RequestCtx) -> Result<Vec<EventRow>
     Ok(events)
 }
 
-pub fn count_by_type<'a>(rows: &'a [EventRow]) -> std::collections::BTreeMap<&'static str, usize> {
+pub fn count_by_type(rows: &[EventRow]) -> std::collections::BTreeMap<&'static str, usize> {
     let mut acc = std::collections::BTreeMap::new();
     for r in rows {
         *acc.entry(r.event_type).or_insert(0) += 1;

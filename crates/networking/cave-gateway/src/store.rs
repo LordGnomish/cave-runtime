@@ -126,7 +126,7 @@ impl GatewayStore {
         if let Ok(id) = id_or_name.parse::<Uuid>() {
             return self.services.get(&id).map(|e| e.value().clone());
         }
-        let id = self.service_names.get(id_or_name)?.value().clone();
+        let id = *self.service_names.get(id_or_name)?.value();
         self.services.get(&id).map(|e| e.value().clone())
     }
 
@@ -157,7 +157,7 @@ impl GatewayStore {
         if let Ok(id) = id_or_name.parse::<Uuid>() {
             return self.routes.get(&id).map(|e| e.value().clone());
         }
-        let id = self.route_names.get(id_or_name)?.value().clone();
+        let id = *self.route_names.get(id_or_name)?.value();
         self.routes.get(&id).map(|e| e.value().clone())
     }
 
@@ -194,7 +194,7 @@ impl GatewayStore {
         if let Ok(id) = id_or_name.parse::<Uuid>() {
             return self.upstreams.get(&id).map(|e| e.value().clone());
         }
-        let id = self.upstream_names.get(id_or_name)?.value().clone();
+        let id = *self.upstream_names.get(id_or_name)?.value();
         self.upstreams.get(&id).map(|e| e.value().clone())
     }
 
@@ -475,7 +475,7 @@ impl GatewayStore {
     }
 
     pub fn get_sni_by_name(&self, name: &str) -> Option<Sni> {
-        let id = self.sni_names.get(name)?.value().clone();
+        let id = *self.sni_names.get(name)?.value();
         self.snis.get(&id).map(|e| e.value().clone())
     }
 

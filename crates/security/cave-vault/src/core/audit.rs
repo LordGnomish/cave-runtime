@@ -150,10 +150,10 @@ impl AuditLogger {
                 let _ = self.dispatch(backend, &json);
             }
         }
-        if let Ok(mut buf) = self.log_buffer.lock() {
-            if buf.len() < 10_000 {
-                buf.push(entry);
-            }
+        if let Ok(mut buf) = self.log_buffer.lock()
+            && buf.len() < 10_000
+        {
+            buf.push(entry);
         }
     }
 

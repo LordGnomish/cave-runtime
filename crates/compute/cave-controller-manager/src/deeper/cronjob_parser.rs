@@ -59,10 +59,10 @@ impl CronExpression {
     /// True iff `t` matches every field. (DOM/DOW use OR semantics when both
     /// are restricted — same as cron.)
     pub fn matches(&self, t: DateTime<Utc>) -> bool {
-        if !self.minute.contains(&(t.minute() as u32)) {
+        if !self.minute.contains(&{ t.minute() }) {
             return false;
         }
-        if !self.hour.contains(&(t.hour() as u32)) {
+        if !self.hour.contains(&{ t.hour() }) {
             return false;
         }
         if !self.month.contains(&(t.month())) {
@@ -71,7 +71,7 @@ impl CronExpression {
         let dom_full = self.day_of_month.len() == 31;
         let dow_full = self.day_of_week.len() == 7;
         let dom_match = self.day_of_month.contains(&(t.day()));
-        let dow = (t.weekday().num_days_from_sunday()) as u32;
+        let dow = t.weekday().num_days_from_sunday();
         let dow_match = self.day_of_week.contains(&dow);
         match (dom_full, dow_full) {
             (false, false) => dom_match || dow_match,

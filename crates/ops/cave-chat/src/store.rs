@@ -92,10 +92,10 @@ impl ChatStore {
         // Register as a thread reply on the root message.
         if let Some(root_id) = thread_root_id {
             let mut messages = self.messages.write().unwrap();
-            if let Some(root) = messages.get_mut(&root_id) {
-                if !root.thread_replies.contains(&reply_id) {
-                    root.thread_replies.push(reply_id);
-                }
+            if let Some(root) = messages.get_mut(&root_id)
+                && !root.thread_replies.contains(&reply_id)
+            {
+                root.thread_replies.push(reply_id);
             }
         }
 
@@ -123,7 +123,7 @@ impl ChatStore {
         let messages = self.messages.read().unwrap();
         let mut msgs: Vec<Message> = messages
             .values()
-            .filter(|m| m.channel_id == *channel_id && before.map_or(true, |t| m.created_at < t))
+            .filter(|m| m.channel_id == *channel_id && before.is_none_or(|t| m.created_at < t))
             .cloned()
             .collect();
         // newest-first
@@ -146,7 +146,7 @@ impl ChatStore {
             .iter()
             .filter_map(|id| messages.get(id).cloned())
             .collect();
-        replies.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        replies.sort_by_key(|a| a.created_at);
         replies
     }
 
@@ -194,7 +194,7 @@ impl ChatStore {
         messages
             .values()
             .filter(|m| {
-                let channel_match = channel_id.map_or(true, |id| m.channel_id == id);
+                let channel_match = channel_id.is_none_or(|id| m.channel_id == id);
                 channel_match && m.content.to_lowercase().contains(&lower)
             })
             .cloned()

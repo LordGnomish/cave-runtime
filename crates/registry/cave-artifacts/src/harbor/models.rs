@@ -198,11 +198,10 @@ pub enum V2Op {
 pub fn classify_v2_path(path: &str) -> V2Op {
     let path = path.trim_start_matches('/');
 
-    if path.ends_with("/tags/list") {
-        let name = &path[..path.len() - "/tags/list".len()];
-        if !name.is_empty() {
-            return V2Op::TagsList(name.to_string());
-        }
+    if let Some(name) = path.strip_suffix("/tags/list")
+        && !name.is_empty()
+    {
+        return V2Op::TagsList(name.to_string());
     }
 
     // blobs/uploads must be checked before blobs (more specific)

@@ -140,10 +140,10 @@ impl ScanParser for SemgrepParser {
             if let Some(fix) = r.extra.fix {
                 f.mitigation = Some(fix);
             }
-            if let Some(fp) = r.extra.fingerprint {
-                if fp != "requires login" {
-                    f.unique_id_from_tool = Some(fp);
-                }
+            if let Some(fp) = r.extra.fingerprint
+                && fp != "requires login"
+            {
+                f.unique_id_from_tool = Some(fp);
             }
             out.push(f);
         }

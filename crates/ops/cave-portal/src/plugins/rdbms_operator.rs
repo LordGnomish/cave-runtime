@@ -244,7 +244,7 @@ impl RdbmsOperatorPlugin {
     pub fn failover_history(&self, cluster_id: Option<&str>) -> Vec<&FailoverEvent> {
         self.failovers
             .iter()
-            .filter(|e| cluster_id.map_or(true, |id| e.cluster_id == id))
+            .filter(|e| cluster_id.is_none_or(|id| e.cluster_id == id))
             .collect()
     }
 

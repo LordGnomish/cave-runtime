@@ -45,14 +45,13 @@ pub fn classify_file<P: AsRef<Path>>(path: P) -> FileKind {
     }
 
     // 2. File-name patterns: `_test.rs`, `_tests.rs`, `*_test.go` etc.
-    if let Some(name) = Path::new(&raw).file_name().and_then(|n| n.to_str()) {
-        if name.ends_with("_test.rs")
+    if let Some(name) = Path::new(&raw).file_name().and_then(|n| n.to_str())
+        && (name.ends_with("_test.rs")
             || name.ends_with("_tests.rs")
             || name == "tests.rs"
-            || name.ends_with("_test.go")
-        {
-            return FileKind::Test;
-        }
+            || name.ends_with("_test.go"))
+    {
+        return FileKind::Test;
     }
 
     // 3. Non-code: anything that isn't `.rs`, `.go`, `.ts`, `.tsx`, `.js`,

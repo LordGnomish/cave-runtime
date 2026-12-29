@@ -101,9 +101,7 @@ impl InMemoryChannel {
 
     /// Subscribe a delivery target — initializes its per-subscriber queue.
     pub fn subscribe(&mut self, sub: &Subscription) {
-        self.queues
-            .entry(sub.uid.clone())
-            .or_insert_with(SubscriberQueue::default);
+        self.queues.entry(sub.uid.clone()).or_default();
     }
 
     pub fn unsubscribe(&mut self, uid: &str) {

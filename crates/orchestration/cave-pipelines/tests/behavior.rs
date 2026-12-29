@@ -163,7 +163,7 @@ async fn send_notification_short_circuits_when_filter_rejects() {
     };
 
     // OnSuccess.matches(Running) is false, so the fn returns Ok(()) before dispatch.
-    assert!(rule.notify_on.matches(&event.status) == false);
+    assert!(!rule.notify_on.matches(&event.status));
     let result = send_notification(&rule, &event).await;
     assert!(
         result.is_ok(),
@@ -225,6 +225,6 @@ async fn send_notification_on_failure_skips_skipped_status() {
     };
 
     // OnFailure does not match Skipped, so the fn short-circuits to Ok(()).
-    assert!(rule.notify_on.matches(&event.status) == false);
+    assert!(!rule.notify_on.matches(&event.status));
     assert!(send_notification(&rule, &event).await.is_ok());
 }

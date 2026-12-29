@@ -114,10 +114,10 @@ impl ShellGitInspector {
             }
             let old = self.read_at_commit(&before, &file.path)?;
             let new = self.read_at_commit(sha, &file.path)?;
-            if let (Some(old), Some(new)) = (old, new) {
-                if has_the_same_code(&old, &new) {
-                    file.kind = FileChangeKind::Comments;
-                }
+            if let (Some(old), Some(new)) = (old, new)
+                && has_the_same_code(&old, &new)
+            {
+                file.kind = FileChangeKind::Comments;
             }
         }
         Ok(())

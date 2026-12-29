@@ -189,10 +189,10 @@ pub fn select_active<'a>(
     deps.iter()
         .filter(|d| {
             // Condition false → exclude. Absent / true → keep.
-            if let Some(c) = &d.condition {
-                if matches!(conditions.get(c), Some(false)) {
-                    return false;
-                }
+            if let Some(c) = &d.condition
+                && matches!(conditions.get(c), Some(false))
+            {
+                return false;
             }
             // No tags → always-active.
             if d.tags.is_empty() {
@@ -216,7 +216,7 @@ struct Triple(u64, u64, u64);
 fn parse_triple(s: &str) -> Option<Triple> {
     // Strip optional `v` prefix and pre-release suffix.
     let s = s.trim().trim_start_matches('v');
-    let core = s.split(|c| c == '-' || c == '+').next().unwrap_or(s);
+    let core = s.split(['-', '+']).next().unwrap_or(s);
     let mut it = core.split('.');
     let a = it.next()?.parse().ok()?;
     let b = it.next().unwrap_or("0").parse().ok()?;

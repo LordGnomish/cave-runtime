@@ -117,7 +117,7 @@ pub fn advance_canary(
             }
         }
 
-        CanaryStep::SetMirrorWeight { percentage } => {
+        CanaryStep::SetMirrorWeight { percentage: _ } => {
             status.current_step_index = Some((step_idx + 1) as u32);
             // Mirror doesn't count toward canary weight
             EngineDecision::SetWeight(status.canary_weight)
@@ -203,7 +203,7 @@ pub fn advance_blue_green(
         }
     }
 
-    let bg = status.blue_green.get_or_insert_with(|| BlueGreenStatus {
+    let _bg = status.blue_green.get_or_insert(BlueGreenStatus {
         active_rs: None,
         preview_rs: None,
         pre_promotion_analysis_run: None,
@@ -239,7 +239,7 @@ pub fn advance_blue_green(
 /// Given raw metric values for a single MetricResult, decide whether the
 /// analysis succeeds, fails, or is inconclusive.
 pub fn evaluate_metric(
-    name: &str,
+    _name: &str,
     values: &[f64],
     failure_limit: u32,
     success_condition: Option<&str>,
@@ -255,10 +255,10 @@ pub fn evaluate_metric(
             if evaluate_simple_condition(v, cond) {
                 failures += 1;
             }
-        } else if let Some(cond) = success_condition {
-            if !evaluate_simple_condition(v, cond) {
-                failures += 1;
-            }
+        } else if let Some(cond) = success_condition
+            && !evaluate_simple_condition(v, cond)
+        {
+            failures += 1;
         }
     }
 
@@ -283,18 +283,18 @@ fn evaluate_simple_condition(value: f64, condition: &str) -> bool {
         ("<", "<"),
         ("==", "=="),
     ] {
-        if let Some(rhs) = condition.strip_prefix(rest) {
-            if let Ok(threshold) = rhs.trim().parse::<f64>() {
-                return match op {
-                    ">=" => value >= threshold,
-                    "<=" => value <= threshold,
-                    "!=" => (value - threshold).abs() > f64::EPSILON,
-                    ">" => value > threshold,
-                    "<" => value < threshold,
-                    "==" => (value - threshold).abs() < f64::EPSILON,
-                    _ => false,
-                };
-            }
+        if let Some(rhs) = condition.strip_prefix(rest)
+            && let Ok(threshold) = rhs.trim().parse::<f64>()
+        {
+            return match op {
+                ">=" => value >= threshold,
+                "<=" => value <= threshold,
+                "!=" => (value - threshold).abs() > f64::EPSILON,
+                ">" => value > threshold,
+                "<" => value < threshold,
+                "==" => (value - threshold).abs() < f64::EPSILON,
+                _ => false,
+            };
         }
     }
     false

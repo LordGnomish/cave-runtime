@@ -338,10 +338,10 @@ impl GraviteeStore {
             .map(|s| s.id)
             .collect();
         for sid in &sub_ids {
-            if let Some((_, sub)) = self.subscriptions.remove(sid) {
-                if let Some(k) = sub.api_key {
-                    self.api_key_index.remove(&k);
-                }
+            if let Some((_, sub)) = self.subscriptions.remove(sid)
+                && let Some(k) = sub.api_key
+            {
+                self.api_key_index.remove(&k);
             }
         }
         api_existed
@@ -561,7 +561,7 @@ impl GraviteeStore {
 
     pub fn accept_subscription(&self, id: &Uuid) -> Result<Subscription, GraviteeError> {
         let plan_id;
-        let plan_security;
+
         {
             let entry = self
                 .subscriptions
@@ -569,7 +569,7 @@ impl GraviteeStore {
                 .ok_or(GraviteeError::SubscriptionNotFound(*id))?;
             plan_id = entry.plan_id;
         }
-        plan_security = self
+        let plan_security = self
             .plans
             .get(&plan_id)
             .map(|p| p.security)

@@ -186,6 +186,12 @@ pub struct TransactionCoordinator {
     producers: DashMap<i64, ProducerState>,
 }
 
+impl Default for TransactionCoordinator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TransactionCoordinator {
     pub fn new() -> Self {
         Self {
@@ -303,7 +309,7 @@ impl TransactionCoordinator {
         let mut state = self
             .producers
             .get_mut(&producer_id)
-            .ok_or_else(|| StreamsError::ProducerIdNotFound(producer_id))?;
+            .ok_or(StreamsError::ProducerIdNotFound(producer_id))?;
         state.check_sequence(topic, partition, base_sequence)
     }
 

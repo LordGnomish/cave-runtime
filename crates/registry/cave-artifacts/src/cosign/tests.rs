@@ -138,7 +138,7 @@ fn signature_index_attaches_and_lists() {
     let sig = sign(&key, &payload).unwrap();
     idx.attach("sha256:abc", &payload, sig);
     assert_eq!(idx.count("sha256:abc"), 1);
-    assert!(idx.list("sha256:abc")[0].payload_b64.len() > 0);
+    assert!(!idx.list("sha256:abc")[0].payload_b64.is_empty());
     assert_eq!(idx.remove("sha256:abc"), 1);
     assert_eq!(idx.count("sha256:abc"), 0);
 }

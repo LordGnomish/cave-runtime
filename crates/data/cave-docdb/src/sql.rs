@@ -166,25 +166,26 @@ fn combine_logical(
 fn translate_field(field: &str, spec: &Value, ctx: &mut Ctx) -> String {
     // An object whose keys all start with `$` is an operator spec; otherwise
     // (and for any non-object) it is an equality match against the literal.
-    if let Some(obj) = spec.as_object() {
-        if !obj.is_empty() && obj.keys().all(|k| k.starts_with('$')) {
-            let mut keys: Vec<&String> = obj.keys().collect();
-            keys.sort();
-            let mut parts: Vec<String> = Vec::new();
-            for k in keys {
-                // $options is folded into its sibling $regex below.
-                if k == "$options" {
-                    continue;
-                }
-                if k == "$regex" {
-                    let options = obj.get("$options").and_then(|o| o.as_str()).unwrap_or("");
-                    parts.push(translate_regex(field, &obj[k], options, ctx));
-                    continue;
-                }
-                parts.push(translate_operator(field, k, &obj[k], ctx));
+    if let Some(obj) = spec.as_object()
+        && !obj.is_empty()
+        && obj.keys().all(|k| k.starts_with('$'))
+    {
+        let mut keys: Vec<&String> = obj.keys().collect();
+        keys.sort();
+        let mut parts: Vec<String> = Vec::new();
+        for k in keys {
+            // $options is folded into its sibling $regex below.
+            if k == "$options" {
+                continue;
             }
-            return parts.join(" AND ");
+            if k == "$regex" {
+                let options = obj.get("$options").and_then(|o| o.as_str()).unwrap_or("");
+                parts.push(translate_regex(field, &obj[k], options, ctx));
+                continue;
+            }
+            parts.push(translate_operator(field, k, &obj[k], ctx));
         }
+        return parts.join(" AND ");
     }
     let p = ctx.bind(json_param(spec));
     format!("{} = {}::jsonb", path_value(field), p)

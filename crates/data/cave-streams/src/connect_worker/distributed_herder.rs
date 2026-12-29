@@ -289,7 +289,7 @@ mod tests {
         h.register_tasks(&["c:0", "c:1"]);
         h.assign();
         h.leave("w2".into());
-        for (_, owner) in h.assignment() {
+        for owner in h.assignment().values() {
             assert_ne!(owner, &MemberId::from("w2"));
         }
     }

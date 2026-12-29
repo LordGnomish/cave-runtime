@@ -302,23 +302,21 @@ impl<'a> Scanner<'a> {
                     .and_then(|n| n.to_str())
                     .unwrap_or_default();
                 let path_str = path.to_string_lossy().to_string();
-                if let Some(_eco) = lang_pkg::detect_manifest_type(file_name) {
-                    if let Ok(content) = std::fs::read_to_string(&path) {
-                        let found: Vec<LangPackage> = match file_name {
-                            "go.sum" => lang_pkg::parse_go_sum(&content, &path_str),
-                            "package-lock.json" => {
-                                lang_pkg::parse_package_lock_json(&content, &path_str)
-                            }
-                            "requirements.txt" => {
-                                lang_pkg::parse_requirements_txt(&content, &path_str)
-                            }
-                            "pom.xml" => lang_pkg::parse_pom_xml(&content, &path_str),
-                            "Cargo.lock" => lang_pkg::parse_cargo_lock(&content, &path_str),
-                            "composer.lock" => lang_pkg::parse_composer_lock(&content, &path_str),
-                            _ => vec![],
-                        };
-                        pkgs.extend(found);
-                    }
+                if let Some(_eco) = lang_pkg::detect_manifest_type(file_name)
+                    && let Ok(content) = std::fs::read_to_string(&path)
+                {
+                    let found: Vec<LangPackage> = match file_name {
+                        "go.sum" => lang_pkg::parse_go_sum(&content, &path_str),
+                        "package-lock.json" => {
+                            lang_pkg::parse_package_lock_json(&content, &path_str)
+                        }
+                        "requirements.txt" => lang_pkg::parse_requirements_txt(&content, &path_str),
+                        "pom.xml" => lang_pkg::parse_pom_xml(&content, &path_str),
+                        "Cargo.lock" => lang_pkg::parse_cargo_lock(&content, &path_str),
+                        "composer.lock" => lang_pkg::parse_composer_lock(&content, &path_str),
+                        _ => vec![],
+                    };
+                    pkgs.extend(found);
                 }
             }
         }
@@ -340,10 +338,10 @@ impl<'a> Scanner<'a> {
                 if ignore.is_ignored(&vuln.cve_id) {
                     continue;
                 }
-                if let Some(min) = min_severity {
-                    if vuln.severity < min {
-                        continue;
-                    }
+                if let Some(min) = min_severity
+                    && vuln.severity < min
+                {
+                    continue;
                 }
                 findings.push(VulnFinding {
                     cve_id: vuln.cve_id.clone(),
@@ -366,10 +364,10 @@ impl<'a> Scanner<'a> {
                 if ignore.is_ignored(&vuln.cve_id) {
                     continue;
                 }
-                if let Some(min) = min_severity {
-                    if vuln.severity < min {
-                        continue;
-                    }
+                if let Some(min) = min_severity
+                    && vuln.severity < min
+                {
+                    continue;
                 }
                 findings.push(VulnFinding {
                     cve_id: vuln.cve_id.clone(),
@@ -393,7 +391,7 @@ impl<'a> Scanner<'a> {
 
     fn scan_secrets_in_dir(&self, dir: &Path) -> Vec<SecretFinding> {
         let mut findings = Vec::new();
-        let _ = self.walk_for_secrets(dir, &mut findings, 0);
+        self.walk_for_secrets(dir, &mut findings, 0);
         findings
     }
 
@@ -414,15 +412,15 @@ impl<'a> Scanner<'a> {
                 if !matches!(name, ".git" | "node_modules" | "target" | ".cache") {
                     self.walk_for_secrets(&path, findings, depth + 1);
                 }
-            } else if should_scan_for_secrets(&path) {
-                if let Ok(content) = std::fs::read_to_string(&path) {
-                    let path_str = path.to_string_lossy().to_string();
-                    findings.extend(secret::scan_file_for_secrets(
-                        &content,
-                        &path_str,
-                        &self.secret_patterns,
-                    ));
-                }
+            } else if should_scan_for_secrets(&path)
+                && let Ok(content) = std::fs::read_to_string(&path)
+            {
+                let path_str = path.to_string_lossy().to_string();
+                findings.extend(secret::scan_file_for_secrets(
+                    &content,
+                    &path_str,
+                    &self.secret_patterns,
+                ));
             }
         }
     }

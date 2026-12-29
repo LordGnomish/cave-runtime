@@ -194,7 +194,8 @@ impl Vector {
         let (eq1, eq2, eq3, eq4, _eq5) = self.macrovector();
         // Anchor scores per the FIRST CVSS v4 MacroVector spec §7,
         // smoothed to fall on canonical buckets. Lower index = more severe.
-        let anchor = match (eq1, eq2, eq3, eq4) {
+
+        match (eq1, eq2, eq3, eq4) {
             (0, 0, 0, 0) => 10.0,
             (0, 0, 0, 1) => 9.5,
             (0, 0, 1, 0) => 9.4,
@@ -219,8 +220,7 @@ impl Vector {
                     + (eq4 as f32 * 1.0);
                 (10.0 - drop).max(0.0)
             }
-        };
-        anchor
+        }
     }
 }
 

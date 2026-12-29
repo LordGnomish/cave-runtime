@@ -40,30 +40,30 @@ pub struct AuditFilter {
 
 impl AuditFilter {
     pub fn matches(&self, e: &AuditEntry) -> bool {
-        if let Some(from) = self.from_unix {
-            if e.timestamp_unix < from {
-                return false;
-            }
+        if let Some(from) = self.from_unix
+            && e.timestamp_unix < from
+        {
+            return false;
         }
-        if let Some(to) = self.to_unix {
-            if e.timestamp_unix > to {
-                return false;
-            }
+        if let Some(to) = self.to_unix
+            && e.timestamp_unix > to
+        {
+            return false;
         }
-        if let Some(p) = &self.persona {
-            if !e.persona.eq_ignore_ascii_case(p) {
-                return false;
-            }
+        if let Some(p) = &self.persona
+            && !e.persona.eq_ignore_ascii_case(p)
+        {
+            return false;
         }
-        if let Some(a) = &self.action {
-            if !e.action.as_str().eq_ignore_ascii_case(a) {
-                return false;
-            }
+        if let Some(a) = &self.action
+            && !e.action.as_str().eq_ignore_ascii_case(a)
+        {
+            return false;
         }
-        if let Some(t) = &self.target {
-            if !e.target.contains(t) {
-                return false;
-            }
+        if let Some(t) = &self.target
+            && !e.target.contains(t)
+        {
+            return false;
         }
         true
     }

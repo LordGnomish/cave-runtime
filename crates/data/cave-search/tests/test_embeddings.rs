@@ -59,7 +59,7 @@ fn cosine_similarity_range_between_minus_one_and_one() {
     let v2 = vec![2.0, 7.0, 1.0, 8.0, 2.0];
     let sim = cosine_similarity(&v1, &v2);
     assert!(
-        sim >= -1.0 && sim <= 1.0,
+        (-1.0..=1.0).contains(&sim),
         "cosine must be in [-1,1], got {}",
         sim
     );

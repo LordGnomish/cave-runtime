@@ -56,13 +56,13 @@ pub fn make_error_response(query: &Message, rcode: ResponseCode) -> Message {
 /// Truncate message to fit within `max_bytes`, setting the TC bit.
 pub fn truncate_to_udp(msg: &mut Message, max_bytes: usize) {
     // Encode, check length; if over budget, clear answers and set TC.
-    if let Ok(encoded) = encode_message(msg) {
-        if encoded.len() > max_bytes {
-            msg.metadata.truncation = true;
-            msg.answers.clear();
-            msg.additionals.clear();
-            msg.authorities.clear();
-        }
+    if let Ok(encoded) = encode_message(msg)
+        && encoded.len() > max_bytes
+    {
+        msg.metadata.truncation = true;
+        msg.answers.clear();
+        msg.additionals.clear();
+        msg.authorities.clear();
     }
 }
 

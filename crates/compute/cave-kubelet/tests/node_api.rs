@@ -149,7 +149,7 @@ impl Kubelet {
     }
 
     fn start_with(small: &Small, shown: Option<Arc<cave_kubelet::agent::KubeletState>>) -> Self {
-        Self::start_at(small, shown, "192.0.2.10", |address| Listen::At(address))
+        Self::start_at(small, shown, "192.0.2.10", Listen::At)
     }
 
     /// The same on a node with the address `node`.

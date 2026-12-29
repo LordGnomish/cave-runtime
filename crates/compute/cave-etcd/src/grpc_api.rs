@@ -367,8 +367,8 @@ mod tests {
             pk_put(&store, &dt(tenant_id, k), "v");
         }
         let req = RangeRequest {
-            key: dt(tenant_id, "").into(),
-            range_end: Some(dt(tenant_id, "~").into()),
+            key: dt(tenant_id, ""),
+            range_end: Some(dt(tenant_id, "~")),
             limit: None,
             revision: None,
             keys_only: false,

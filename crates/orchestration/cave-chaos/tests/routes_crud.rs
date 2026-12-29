@@ -124,7 +124,7 @@ async fn get_experiment_by_id_returns_404_for_unknown() {
     let resp = app()
         .oneshot(
             Request::builder()
-                .uri(&format!("/api/chaos/experiments/{}", Uuid::new_v4()))
+                .uri(format!("/api/chaos/experiments/{}", Uuid::new_v4()))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -141,7 +141,7 @@ async fn delete_experiment_returns_404_for_unknown() {
         .oneshot(
             Request::builder()
                 .method("DELETE")
-                .uri(&format!("/api/chaos/experiments/{}", Uuid::new_v4()))
+                .uri(format!("/api/chaos/experiments/{}", Uuid::new_v4()))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -158,7 +158,7 @@ async fn start_experiment_returns_404_for_unknown() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(&format!("/api/chaos/experiments/{}/start", Uuid::new_v4()))
+                .uri(format!("/api/chaos/experiments/{}/start", Uuid::new_v4()))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -173,7 +173,7 @@ async fn stop_experiment_returns_404_for_unknown() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(&format!("/api/chaos/experiments/{}/stop", Uuid::new_v4()))
+                .uri(format!("/api/chaos/experiments/{}/stop", Uuid::new_v4()))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -215,7 +215,7 @@ async fn full_experiment_lifecycle_create_start_stop() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(&format!("/api/chaos/experiments/{}", eid))
+                .uri(format!("/api/chaos/experiments/{}", eid))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -234,7 +234,7 @@ async fn full_experiment_lifecycle_create_start_stop() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(&format!("/api/chaos/experiments/{}/start", eid))
+                .uri(format!("/api/chaos/experiments/{}/start", eid))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -259,7 +259,7 @@ async fn full_experiment_lifecycle_create_start_stop() {
         .oneshot(
             Request::builder()
                 .method("DELETE")
-                .uri(&format!("/api/chaos/experiments/{}", eid))
+                .uri(format!("/api/chaos/experiments/{}", eid))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -272,7 +272,7 @@ async fn full_experiment_lifecycle_create_start_stop() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(&format!("/api/chaos/experiments/{}", eid))
+                .uri(format!("/api/chaos/experiments/{}", eid))
                 .body(Body::empty())
                 .unwrap(),
         )

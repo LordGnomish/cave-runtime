@@ -57,20 +57,20 @@ impl TraceStore {
         let mut results: Vec<Trace> = traces
             .values()
             .filter(|t| {
-                if let Some(u) = user_id {
-                    if t.user_id.as_deref() != Some(u) {
-                        return false;
-                    }
+                if let Some(u) = user_id
+                    && t.user_id.as_deref() != Some(u)
+                {
+                    return false;
                 }
-                if let Some(s) = session_id {
-                    if t.session_id.as_deref() != Some(s) {
-                        return false;
-                    }
+                if let Some(s) = session_id
+                    && t.session_id.as_deref() != Some(s)
+                {
+                    return false;
                 }
-                if let Some(tg) = tag {
-                    if !t.tags.iter().any(|x| x == tg) {
-                        return false;
-                    }
+                if let Some(tg) = tag
+                    && !t.tags.iter().any(|x| x == tg)
+                {
+                    return false;
                 }
                 true
             })

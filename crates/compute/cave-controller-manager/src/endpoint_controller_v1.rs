@@ -310,7 +310,7 @@ mod tests {
         let s = svc();
         let mut p = pod("a", "10.1.0.1", true);
         p.terminating = true;
-        let ep = reconcile(&s, &vec![p, pod("b", "10.1.0.2", true)]);
+        let ep = reconcile(&s, &[p, pod("b", "10.1.0.2", true)]);
         let ips: Vec<&str> = ep.subsets[0]
             .addresses
             .iter()
@@ -365,7 +365,7 @@ mod tests {
         // p2 doesn't expose the named port — it falls out of the
         // subset entirely.
         let p2 = pod("b", "10.1.0.2", true);
-        let ep = reconcile(&s, &vec![p1, p2]);
+        let ep = reconcile(&s, &[p1, p2]);
         assert_eq!(ep.subsets.len(), 1);
         assert_eq!(ep.subsets[0].addresses.len(), 1);
         assert_eq!(ep.subsets[0].addresses[0].ip, "10.1.0.1");
@@ -386,7 +386,7 @@ mod tests {
         let s = svc();
         let mut p = pod("a", "10.1.0.1", true);
         p.namespace = "other-ns".to_string();
-        let ep = reconcile(&s, &vec![p, pod("b", "10.1.0.2", true)]);
+        let ep = reconcile(&s, &[p, pod("b", "10.1.0.2", true)]);
         assert_eq!(ep.subsets[0].addresses.len(), 1);
         assert_eq!(ep.subsets[0].addresses[0].ip, "10.1.0.2");
     }
@@ -394,7 +394,7 @@ mod tests {
     #[test]
     fn endpoints_object_serialises_via_serde_json() {
         let s = svc();
-        let ep = reconcile(&s, &vec![pod("a", "10.1.0.1", true)]);
+        let ep = reconcile(&s, &[pod("a", "10.1.0.1", true)]);
         let v = serde_json::to_value(&ep).unwrap();
         assert_eq!(v["name"], "web");
         assert_eq!(v["namespace"], "default");

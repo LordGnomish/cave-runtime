@@ -131,13 +131,12 @@ impl<S: ObjectStore> Shipper<S> {
         let mut local = self.local.lock().unwrap();
         let bytes_map = self.local_bytes.lock().unwrap();
         for (key, meta) in local.iter_mut() {
-            if meta.state == SyncState::Pending {
-                if let Some(b) = bytes_map.get(key) {
-                    if self.store.put(key, b.clone()).is_ok() {
-                        meta.state = SyncState::Uploaded;
-                        count += 1;
-                    }
-                }
+            if meta.state == SyncState::Pending
+                && let Some(b) = bytes_map.get(key)
+                && self.store.put(key, b.clone()).is_ok()
+            {
+                meta.state = SyncState::Uploaded;
+                count += 1;
             }
         }
         count

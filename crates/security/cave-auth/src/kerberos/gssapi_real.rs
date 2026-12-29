@@ -147,10 +147,10 @@ pub fn accept_security_context(
     if input_token.len() > MAX_TOKEN_SIZE {
         return Err(GssapiError::OversizedToken(input_token.len()));
     }
-    if let Some(p) = keytab_path {
-        if !p.exists() {
-            return Err(GssapiError::KeytabUnavailable(p.to_path_buf()));
-        }
+    if let Some(p) = keytab_path
+        && !p.exists()
+    {
+        return Err(GssapiError::KeytabUnavailable(p.to_path_buf()));
     }
 
     #[cfg(feature = "kerberos-gssapi")]

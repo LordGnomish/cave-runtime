@@ -371,7 +371,7 @@ mod tests {
 
     #[test]
     fn test_invoice_amount_total_computed() {
-        let lines = vec![
+        let lines = [
             InvoiceLine {
                 id: Uuid::new_v4(),
                 product_id: None,

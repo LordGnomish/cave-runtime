@@ -190,15 +190,15 @@ pub fn login(
 
     // exp / nbf — with skew
     let skew = store.config.clock_skew_seconds;
-    if let Some(exp) = claims.get("exp").and_then(|v| v.as_i64()) {
-        if now_epoch > exp + skew {
-            return Err("token expired".into());
-        }
+    if let Some(exp) = claims.get("exp").and_then(|v| v.as_i64())
+        && now_epoch > exp + skew
+    {
+        return Err("token expired".into());
     }
-    if let Some(nbf) = claims.get("nbf").and_then(|v| v.as_i64()) {
-        if now_epoch + skew < nbf {
-            return Err("token not yet valid".into());
-        }
+    if let Some(nbf) = claims.get("nbf").and_then(|v| v.as_i64())
+        && now_epoch + skew < nbf
+    {
+        return Err("token not yet valid".into());
     }
 
     role.claim_matches(claims)?;

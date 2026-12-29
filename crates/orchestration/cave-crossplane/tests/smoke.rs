@@ -180,10 +180,9 @@ fn smoke_xpkg_pull_install_and_dependency() {
     g.add_edge("function-a", "function-b").unwrap();
     g.add_edge("function-b", "function-c").unwrap();
     let order = g.topo_sort().unwrap();
-    assert_eq!(
+    assert!(
         order.iter().position(|n| n == "function-c").unwrap()
-            < order.iter().position(|n| n == "function-a").unwrap(),
-        true
+            < order.iter().position(|n| n == "function-a").unwrap()
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -160,12 +160,11 @@ pub async fn proxy_handler(
     }
 
     // Add forwarding headers
-    if !match_result.preserve_host {
-        if let Some(host) = service_host(&service) {
-            if let Ok(val) = axum::http::HeaderValue::from_str(&host) {
-                forward_headers.insert(axum::http::header::HOST, val);
-            }
-        }
+    if !match_result.preserve_host
+        && let Some(host) = service_host(&service)
+        && let Ok(val) = axum::http::HeaderValue::from_str(&host)
+    {
+        forward_headers.insert(axum::http::header::HOST, val);
     }
     let _ = forward_headers.insert(
         axum::http::HeaderName::from_static("x-forwarded-for"),

@@ -214,10 +214,8 @@ pub fn init_phase_complete(
             if cs != ContainerLifecycleState::Running {
                 return false;
             }
-            if c.has_readiness_probe {
-                if !sidecar_ready.get(&c.name).copied().unwrap_or(false) {
-                    return false;
-                }
+            if c.has_readiness_probe && !sidecar_ready.get(&c.name).copied().unwrap_or(false) {
+                return false;
             }
         }
     }

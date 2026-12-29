@@ -40,7 +40,7 @@ impl From<FormatVersion> for i32 {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct PartitionSpec {
     pub spec_id: i32,
     pub fields: Vec<PartitionField>,
@@ -52,15 +52,6 @@ pub struct PartitionField {
     pub field_id: i32,
     pub name: String,
     pub transform: String,
-}
-
-impl Default for PartitionSpec {
-    fn default() -> Self {
-        Self {
-            spec_id: 0,
-            fields: vec![],
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

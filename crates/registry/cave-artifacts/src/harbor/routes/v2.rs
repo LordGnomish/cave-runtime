@@ -361,18 +361,18 @@ async fn initiate_upload(
     Writer(writer): &Writer,
 ) -> Response {
     // Cross-repo mount
-    if let (Some(mount), Some(from)) = (query.get("mount"), query.get("from")) {
-        if state.storage.mount_blob(mount, from, name).await {
-            return Response::builder()
-                .status(StatusCode::CREATED)
-                .header(header::LOCATION, format!("/v2/{}/blobs/{}", name, mount))
-                .header("Docker-Content-Digest", mount.as_str())
-                .header(header::CONTENT_LENGTH, 0)
-                .body(axum::body::Body::empty())
-                .unwrap();
-        }
-        // Mount failed — fall through to normal upload
+    if let (Some(mount), Some(from)) = (query.get("mount"), query.get("from"))
+        && state.storage.mount_blob(mount, from, name).await
+    {
+        return Response::builder()
+            .status(StatusCode::CREATED)
+            .header(header::LOCATION, format!("/v2/{}/blobs/{}", name, mount))
+            .header("Docker-Content-Digest", mount.as_str())
+            .header(header::CONTENT_LENGTH, 0)
+            .body(axum::body::Body::empty())
+            .unwrap();
     }
+    // Mount failed — fall through to normal upload
 
     let uuid = match state.storage.begin_upload(name, writer).await {
         Ok(uuid) => uuid,

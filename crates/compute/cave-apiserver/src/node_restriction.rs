@@ -101,35 +101,33 @@ impl ValidatingWebhook for NodeRestriction {
                 if matches!(
                     req.operation,
                     Operation::Create | Operation::Update | Operation::Delete
-                ) {
-                    if req.name != node_name {
-                        return Self::deny(
-                            req,
-                            format!(
-                                "node {} cannot {:?} other node {}",
-                                node_name, req.operation, req.name
-                            ),
-                        );
-                    }
+                ) && req.name != node_name
+                {
+                    return Self::deny(
+                        req,
+                        format!(
+                            "node {} cannot {:?} other node {}",
+                            node_name, req.operation, req.name
+                        ),
+                    );
                 }
                 AdmissionResponse::allow(req)
             }
             "Pod" => {
                 // We can't read spec.nodeName from a generic Resource model
                 // here; the reference list is authoritative.
-                if matches!(req.operation, Operation::Create | Operation::Update) {
-                    if !refs
+                if matches!(req.operation, Operation::Create | Operation::Update)
+                    && !refs
                         .pods
                         .contains(&(req.namespace.clone(), req.name.clone()))
-                    {
-                        return Self::deny(
-                            req,
-                            format!(
-                                "node {} cannot {:?} pod {}/{}",
-                                node_name, req.operation, req.namespace, req.name
-                            ),
-                        );
-                    }
+                {
+                    return Self::deny(
+                        req,
+                        format!(
+                            "node {} cannot {:?} pod {}/{}",
+                            node_name, req.operation, req.namespace, req.name
+                        ),
+                    );
                 }
                 AdmissionResponse::allow(req)
             }
