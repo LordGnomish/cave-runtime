@@ -1,4 +1,4 @@
-# Only for this branch, and gone before the merge: it writes actions.lock with the tool of GitHub.
+# Only for this branch, and gone before the merge: it shows what the tools say to the change.
 name: Make the lock file
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
 jobs:
   lock:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -19,7 +19,10 @@ jobs:
         run: |
           rm .github/workflows/make-lock.yml
           gh extension install github/gh-actions-lock --pin v0.5.1
-          gh actions-lock --no-narrow
-          gh actions-lock --verify
-          sha256sum .github/workflows/actions.lock
-          echo BEGIN; base64 -w 200 .github/workflows/actions.lock; echo END
+          echo "== as it is"; gh actions-lock --verify; echo "ends with $?"
+          set +e
+          echo "== an action more"; cp .github/workflows/docs.yml /tmp/docs.yml
+          sed -i 's#uses: actions/checkout@v7#uses: actions/cache@v6#' .github/workflows/docs.yml; gh actions-lock --verify; echo "ends with $?"; cp /tmp/docs.yml .github/workflows/docs.yml
+          echo "== one sign of a commit by hand"; cp .github/workflows/actions.lock /tmp/lock
+          sed -i '0,/3d3c42e5/s//3d3c42e6/' .github/workflows/actions.lock; gh actions-lock --verify; echo "ends with $?"; cp /tmp/lock .github/workflows/actions.lock
+          echo "== renovate"; npx --yes --package renovate@latest -- renovate-config-validator --strict renovate.json; echo "ends with $?"

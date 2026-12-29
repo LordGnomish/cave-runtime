@@ -169,6 +169,9 @@ The PR template will surface this automatically. Manual version:
 - [ ] `PARITY_REPORT.md` updated where Charter gate state changed.
 - [ ] 4-track delta: backend + portal + cavectl + observability, all four
       in the same PR (or `infra_only = true` documented in the manifest).
+- [ ] After a change of a `uses:` line in a workflow: `gh actions-lock
+      --no-narrow` was run, and the new `.github/workflows/actions.lock` is in
+      the same commit.
 - [ ] DCO sign-off on every commit (`git commit -s`).
 - [ ] If the PR is LLM-assisted, include a `Co-Authored-By: <model>`
       trailer.
