@@ -7,6 +7,7 @@
 use rcgen::{CertificateParams, KeyPair};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 
 pub const VERSION: &str = "v1.38.0";
@@ -16,7 +17,7 @@ const ETCD: &str = "v3.7.5";
 pub fn programs() -> Result<PathBuf, String> {
     let dir = std::env::var_os("CAVE_K8S_BIN").ok_or("CAVE_K8S_BIN is not set")?;
     let dir = PathBuf::from(dir);
-    static ONCE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static ONCE: Mutex<()> = Mutex::new(());
     let _one = ONCE.lock().unwrap_or_else(|e| e.into_inner());
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     for p in [
@@ -75,7 +76,7 @@ pub struct RealServer {
     pub bin: PathBuf,
     pub dir: tempfile::TempDir,
     pub port: u16,
-    children: Vec<Child>,
+    children: Mutex<Vec<(String, Child)>>,
     token: String,
 }
 
@@ -143,7 +144,7 @@ impl RealServer {
         let mut me = RealServer {
             bin,
             port,
-            children: vec![],
+            children: Mutex::default(),
             token,
             dir,
         };
@@ -206,31 +207,50 @@ impl RealServer {
                 "1000",
             ],
         );
-        let api: kube::Api<k8s_openapi::api::core::v1::Namespace> = kube::Api::all(me.client());
+        // It answers before it is ready. The roles and the namespaces of
+        // Kubernetes come last, and its controllers end if they begin without.
+        let api = me.client();
         let end = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
-            let why = match api.get_opt("default").await {
-                Ok(Some(_)) => break,
-                Ok(None) => "no namespace yet".to_string(),
-                Err(e) => format!("{e:?}"),
+            let ask = http::Request::get("/readyz").body(Vec::new()).unwrap();
+            let Err(why) = api.request_text(ask).await else {
+                return Ok(me);
             };
-            let mut one_has_ended = false;
-            for child in &mut me.children {
-                one_has_ended |= child.try_wait().unwrap().is_some();
-            }
-            if one_has_ended || tokio::time::Instant::now() > end {
-                let mut said = format!("the apiserver does not answer: {why}");
-                for name in ["etcd", "kube-apiserver"] {
-                    let log = me.log(name);
-                    let mut last: Vec<&str> = log.lines().rev().take(12).collect();
-                    last.reverse();
-                    said += &format!("\n{name} said last:\n{}", last.join("\n"));
-                }
-                return Err(said);
+            if !me.ended().is_empty() || tokio::time::Instant::now() > end {
+                return Err(format!(
+                    "the apiserver is not ready: {why:?}{}",
+                    me.last_words()
+                ));
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        Ok(me)
+    }
+
+    /// The programs that do not run any more.
+    fn ended(&self) -> Vec<String> {
+        let mut children = self.children.lock().unwrap();
+        let ended = children
+            .iter_mut()
+            .filter_map(|(name, child)| child.try_wait().unwrap().map(|_| name.clone()));
+        ended.collect()
+    }
+
+    /// What each program has said last, and whether it has ended.
+    pub fn last_words(&self) -> String {
+        let ended = self.ended();
+        let mut said = String::new();
+        for (name, _) in self.children.lock().unwrap().iter() {
+            let state = if ended.contains(name) {
+                "has ended"
+            } else {
+                "runs"
+            };
+            let log = self.log(name);
+            let mut last: Vec<&str> = log.lines().rev().take(12).collect();
+            last.reverse();
+            said += &format!("\n{name} {state} and said last:\n{}", last.join("\n"));
+        }
+        said
     }
 
     pub fn path(&self, name: &str) -> String {
@@ -246,10 +266,14 @@ impl RealServer {
             .stderr(log)
             .spawn()
             .unwrap_or_else(|e| panic!("{name}: {e}"));
-        self.children.push(child);
+        self.children
+            .get_mut()
+            .unwrap()
+            .push((name.to_string(), child));
     }
 
-    /// The scheduler and the controllers of Kubernetes.
+    /// The scheduler and the controllers of Kubernetes. Nobody asks them
+    /// anything here, so they have no port: 0 means that they do not listen.
     pub fn spawn_upstream(&mut self) {
         let (sched, kcm) = (self.path("sched.conf"), self.path("kcm.conf"));
         self.spawn(
@@ -259,7 +283,7 @@ impl RealServer {
                 &sched,
                 "--leader-elect=false",
                 "--secure-port",
-                &free_port().to_string(),
+                "0",
             ],
         );
         self.spawn(
@@ -270,13 +294,11 @@ impl RealServer {
                 "--leader-elect=false",
                 "--use-service-account-credentials=true",
                 "--secure-port",
-                &free_port().to_string(),
+                "0",
                 "--root-ca-file",
                 &self.path("server.crt"),
                 "--service-account-private-key-file",
                 &self.path("sa.key"),
-                "--cert-dir",
-                &self.path("kcm"),
             ],
         );
     }
@@ -338,7 +360,7 @@ fn pem_body(pem: &[u8]) -> Vec<u8> {
 
 impl Drop for RealServer {
     fn drop(&mut self) {
-        for c in self.children.iter_mut().rev() {
+        for (_, c) in self.children.get_mut().unwrap().iter_mut().rev() {
             let _ = c.kill();
             let _ = c.wait();
         }
