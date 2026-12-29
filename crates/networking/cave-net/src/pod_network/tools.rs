@@ -6,8 +6,10 @@
 use super::error::{NetworkError, Result};
 use rustix::fs::{flock, FlockOperation};
 use rustix::process::{pidfd_open, pidfd_send_signal, Pid, PidfdFlags, Signal};
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, Write};
+use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -170,14 +172,38 @@ impl Tools {
         trouble.unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The addresses that some flow comes from, or its answers; `None` if the
+    /// program does not say.
+    pub(crate) fn addresses_with_flows<'a>(
+        &self,
+        families: impl Iterator<Item = &'a str>,
+    ) -> Option<HashSet<IpAddr>> {
+        let program = self.conntrack.as_ref()?;
+        if self.conntrack_is_left_alone() {
+            return None;
+        }
+        let mut found = HashSet::new();
+        for family in families {
+            let flows = self.run(program, &["-L", "-f", family]).ok()?;
+            let words = flows.split_whitespace();
+            found.extend(words.filter_map(|w| w.strip_prefix("src=")?.parse::<IpAddr>().ok()));
+        }
+        Some(found)
+    }
+
+    fn conntrack_is_left_alone(&self) -> bool {
+        let trouble = self.conntrack_trouble();
+        let until = trouble.as_ref().and_then(|t| t.not_before);
+        until.is_some_and(|until| Instant::now() < until)
+    }
+
     /// Makes the kernel forget the flows that match. What keeps it from that
     /// is no reason for a pod to stay; `conntrack_problem` tells it.
     pub(crate) fn forget_flows(&self, filter: &[&str]) {
         let Some(program) = &self.conntrack else {
             return;
         };
-        let waits = |t: &Trouble| t.not_before.is_some_and(|until| Instant::now() < until);
-        if self.conntrack_trouble().as_ref().is_some_and(waits) {
+        if self.conntrack_is_left_alone() {
             return;
         }
         let args: Vec<&str> = ["-D"].iter().chain(filter).copied().collect();
@@ -432,4 +458,76 @@ fn failure(program: &Path, args: &[&str], output: &Output, script: &str) -> Netw
         message.push_str(" (this needs root or CAP_NET_ADMIN)");
     }
     NetworkError::Program { command, message }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::bridge::forget_flows_of;
+    use super::*;
+
+    /// What a `conntrack` that lists flows with `list` is asked to forget when
+    /// the pods 10.99.0.1 to 10.99.0.6 are gone.
+    fn forgotten(list: &str) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let [program, asked] = ["conntrack", "asked"].map(|name| dir.path().join(name));
+        let script = format!(
+            "#!/bin/sh\n[ $1 = -D ] || {{ {list}; exit; }}\necho \"$4 $5\" >> {}\n",
+            asked.display()
+        );
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true).mode(0o755);
+        let mut file = options.open(&program).unwrap();
+        file.write_all(script.as_bytes()).unwrap();
+        drop(file);
+        // A program that another test starts at this moment has the file open
+        // until it runs, and as long it cannot be run itself.
+        while let Err(error) = Command::new(&program).arg("-L").output() {
+            assert_eq!(error.kind(), std::io::ErrorKind::ExecutableFileBusy);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let tools = Tools {
+            ip: PathBuf::new(),
+            bridge: None,
+            nft: None,
+            conntrack: Some(program),
+            timeout: Duration::from_secs(10),
+            scripts: PathBuf::new(),
+            next_script: AtomicU64::new(0),
+            conntrack_trouble: Mutex::default(),
+        };
+        let gone: Vec<IpAddr> = (1..=6).map(|n| [10, 99, 0, n].into()).collect();
+        forget_flows_of(&tools, &gone);
+        let asked = std::fs::read_to_string(asked).unwrap_or_default();
+        asked.lines().map(String::from).collect()
+    }
+
+    /// A flow goes to a pod or comes from one, and all others go on.
+    #[test]
+    fn only_pods_with_flows_are_asked_about() {
+        let flow = |from: &str, to: &str| {
+            format!(
+                "echo 'udp 17 29 src={from} dst={to} sport=4000 dport=53 [UNREPLIED] src={to} \
+                 dst={from} sport=53 dport=4000 mark=0 use=1'"
+            )
+        };
+        let list = [
+            flow("10.77.0.11", "10.99.0.2"),
+            flow("10.99.0.5", "10.77.0.11"),
+            flow("10.77.0.11", "10.98.0.1"),
+        ];
+        assert_eq!(
+            forgotten(&list.join("; ")),
+            [
+                "--orig-src 10.99.0.2",
+                "--reply-src 10.99.0.2",
+                "--orig-src 10.99.0.5",
+                "--reply-src 10.99.0.5",
+            ]
+        );
+    }
+
+    #[test]
+    fn without_a_list_all_are_asked_about() {
+        assert_eq!(forgotten("exit 1").len(), 12);
+    }
 }
