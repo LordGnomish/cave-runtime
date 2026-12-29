@@ -1083,10 +1083,10 @@ fn extract_user_metadata(headers: &HeaderMap) -> HashMap<String, String> {
     let mut meta = HashMap::new();
     for (name, value) in headers.iter() {
         let name_str = name.as_str();
-        if let Some(key) = name_str.strip_prefix("x-amz-meta-") {
-            if let Ok(v) = value.to_str() {
-                meta.insert(key.to_string(), v.to_string());
-            }
+        if let Some(key) = name_str.strip_prefix("x-amz-meta-")
+            && let Ok(v) = value.to_str()
+        {
+            meta.insert(key.to_string(), v.to_string());
         }
     }
     meta
@@ -1189,7 +1189,7 @@ fn parse_delete_objects_body(body: &[u8]) -> Vec<DeleteObjectEntry> {
     entries
 }
 
-fn extract_xml_tag<'a>(xml: &'a str, tag: &str) -> Option<String> {
+fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = xml.find(&open)? + open.len();

@@ -35,7 +35,7 @@ pub fn decided(method: &Method, path: &str) -> Option<Access> {
 /// Whether the answer is a page of the portal, with scripts of its own.
 pub fn is_a_page(path: &str) -> bool {
     let is_in = |group: &&str| is_below(path, group);
-    path == "/" || (PAGES.iter().any(|g| is_in(g)) && !NO_PAGES.iter().any(|g| is_in(g)))
+    path == "/" || (PAGES.iter().any(&is_in) && !NO_PAGES.iter().any(is_in))
 }
 
 const PAGES: [&str; 7] = [

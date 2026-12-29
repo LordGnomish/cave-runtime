@@ -86,7 +86,7 @@ pub fn list_slowlog(
         .map(|(i, e)| SlowlogRow {
             id: i as u64,
             timestamp_unix: 1_700_000_000 + (i as i64) * 60,
-            duration_usec: 10_000 + (e.size_bytes as u64),
+            duration_usec: 10_000 + e.size_bytes,
             command: format!("HGETALL {}/{}", e.namespace, e.key),
         })
         .collect())

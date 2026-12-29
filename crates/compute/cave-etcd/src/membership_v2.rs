@@ -23,20 +23,15 @@ pub enum ConfChangeType {
     UpdateNode,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ConfChangeTransition {
     /// "Auto" — leave joint config implicitly when committed.
+    #[default]
     Auto,
     /// "Implicit" — same as Auto in but distinguished for older code.
     Implicit,
     /// "Explicit" — caller must issue a separate `LeaveJoint` change.
     Explicit,
-}
-
-impl Default for ConfChangeTransition {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 /// One change inside a [`ConfChangeV2`] batch.

@@ -549,7 +549,7 @@ async fn blpop_impl(
     args: &[Vec<u8>],
     db: &mut Db,
     left: bool,
-    timeout: f64,
+    _timeout: f64,
 ) -> CacheResult<Option<(Vec<u8>, Vec<u8>)>> {
     let cmd = if left { "blpop" } else { "brpop" };
     if args.len() < 3 {
@@ -560,8 +560,8 @@ async fn blpop_impl(
 
     // Try immediate pop
     for key in keys {
-        match db.get_typed_mut(key, "list")? {
-            Some(entry) => match &mut entry.value {
+        if let Some(entry) = db.get_typed_mut(key, "list")? {
+            match &mut entry.value {
                 Value::List(list) => {
                     let v = if left {
                         list.pop_front()
@@ -577,8 +577,7 @@ async fn blpop_impl(
                     }
                 }
                 _ => unreachable!(),
-            },
-            None => {}
+            }
         }
     }
 
@@ -602,8 +601,8 @@ pub fn blpop_impl_sync(
     // Keys are all args except the last (timeout)
     let keys = &args[1..args.len() - 1];
     for key in keys {
-        match db.get_typed_mut(key, "list")? {
-            Some(entry) => match &mut entry.value {
+        if let Some(entry) = db.get_typed_mut(key, "list")? {
+            match &mut entry.value {
                 Value::List(list) => {
                     let v = if left {
                         list.pop_front()
@@ -619,8 +618,7 @@ pub fn blpop_impl_sync(
                     }
                 }
                 _ => unreachable!(),
-            },
-            None => {}
+            }
         }
     }
     Ok(None)
@@ -661,20 +659,20 @@ pub fn wake_blocked(db: &mut Db, key: &[u8]) -> usize {
     }
 
     // Try to pop the value
-    if let Some(entry) = db.keys.get_mut(key) {
-        if let Value::List(list) = &mut entry.value {
-            let v = if waiter.from_right {
-                list.pop_back()
-            } else {
-                list.pop_front()
-            };
-            if let Some(v) = v {
-                if list.is_empty() {
-                    db.keys.remove(key);
-                }
-                let _ = waiter.tx.try_send((key.to_vec(), v));
-                return 1;
+    if let Some(entry) = db.keys.get_mut(key)
+        && let Value::List(list) = &mut entry.value
+    {
+        let v = if waiter.from_right {
+            list.pop_back()
+        } else {
+            list.pop_front()
+        };
+        if let Some(v) = v {
+            if list.is_empty() {
+                db.keys.remove(key);
             }
+            let _ = waiter.tx.try_send((key.to_vec(), v));
+            return 1;
         }
     }
     0

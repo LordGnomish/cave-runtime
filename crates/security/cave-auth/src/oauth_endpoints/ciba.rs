@@ -169,7 +169,7 @@ pub async fn ciba_approve(
         Ok(user) => user,
         Err(answer) => return answer,
     };
-    if !user.is_some_and(|user| user.id.to_string() == req.user_sub) {
+    if user.is_none_or(|user| user.id.to_string() != req.user_sub) {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error":"invalid_credentials"})),

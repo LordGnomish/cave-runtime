@@ -341,7 +341,7 @@ mod tests {
     fn span_guard_records_end_on_drop() {
         let t = NoopTracer;
         let start_ns;
-        let end_ns;
+
         {
             let g = t.start_span("scope");
             start_ns = g.start_ns();
@@ -350,7 +350,7 @@ mod tests {
         // Re-build a fresh span and compare ordering through .duration_ns.
         let g = t.start_span("scope2");
         assert!(g.start_ns() >= start_ns);
-        end_ns = g.start_ns();
+        let end_ns = g.start_ns();
         assert!(end_ns >= start_ns);
     }
 

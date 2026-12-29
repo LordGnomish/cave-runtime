@@ -586,7 +586,7 @@ async fn webhook_validate(
     let kyverno = state.kyverno.read().unwrap();
     let webhook = state.webhook.read().unwrap();
 
-    match webhook.handle(&review, &*opa, &*kyverno) {
+    match webhook.handle(&review, &opa, &kyverno) {
         Ok(response_review) => Json(response_review).into_response(),
         Err(e) => {
             tracing::error!(target: "admission", error = e.to_string(), "webhook error");

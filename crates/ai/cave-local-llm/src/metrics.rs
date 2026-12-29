@@ -38,7 +38,7 @@ impl DraftMetrics {
         let drafts_generated_total = Counter::default();
         let drafts_failed_total = Counter::default();
         let draft_duration_seconds =
-            Histogram::new([0.1_f64, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0].into_iter());
+            Histogram::new([0.1_f64, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0]);
 
         registry.register(
             "cave_local_llm_drafts_generated",
@@ -197,12 +197,9 @@ pub struct DaemonMetrics {
 impl DaemonMetrics {
     pub fn new(registry: &mut Registry) -> Self {
         let daemon_ticks_total = Counter::default();
-        let daemon_sleep_duration_seconds = Histogram::new(
-            [
-                0.5_f64, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0,
-            ]
-            .into_iter(),
-        );
+        let daemon_sleep_duration_seconds = Histogram::new([
+            0.5_f64, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0,
+        ]);
 
         registry.register(
             "cave_local_llm_daemon_ticks",

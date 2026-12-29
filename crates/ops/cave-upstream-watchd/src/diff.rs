@@ -124,7 +124,7 @@ fn parse_version(s: &str) -> Option<Version> {
         return Some(v);
     }
     // Drop everything from the first `-` or `+` and retry.
-    let head = s.split(|c| c == '-' || c == '+').next()?;
+    let head = s.split(['-', '+']).next()?;
     Version::parse(head).ok().or_else(|| {
         // Some upstreams ship `1.36` (no patch). Pad with `.0`.
         let dots = head.matches('.').count();

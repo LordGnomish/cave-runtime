@@ -181,10 +181,9 @@ impl ScanParser for TrivyParser {
                     s.to_ascii_uppercase()
                         .strip_prefix("CWE-")
                         .map(String::from)
-                }) {
-                    if let Ok(n) = cwe.parse() {
-                        f.cwe = Some(n);
-                    }
+                }) && let Ok(n) = cwe.parse()
+                {
+                    f.cwe = Some(n);
                 }
                 f.found_by_scanner = Some("Trivy Scan".into());
                 f.service = Some(r.target.clone());

@@ -175,10 +175,8 @@ impl ClusterLiveState {
                 snap.commit_index = *commit_index;
                 snap.last_applied = *last_applied;
             }
-            Event::ApplyEntry { index, .. } => {
-                if *index > snap.last_applied {
-                    snap.last_applied = *index;
-                }
+            Event::ApplyEntry { index, .. } if *index > snap.last_applied => {
+                snap.last_applied = *index;
             }
             Event::NodeReady { node, ready } => {
                 drop(snap);
@@ -337,7 +335,7 @@ mod tests {
             ready: false,
         });
         let snap = s.read(&ctx()).unwrap();
-        assert_eq!(snap.nodes[0].ready, false);
+        assert!(!snap.nodes[0].ready);
     }
 
     #[test]
@@ -355,7 +353,7 @@ mod tests {
         assert!(html.contains(">9<"));
         assert!(html.contains(">3<"));
         assert!(html.contains("80%"));
-        assert!(html.contains("not ready") == false);
+        assert!(!html.contains("not ready"));
         assert!(html.contains("ready"));
     }
 

@@ -155,7 +155,7 @@ impl IgnoredDiff {
         if let Some(ref ptr) = self.json_pointer {
             // Simple prefix match for JSON pointer
             let normalized_ptr = ptr.trim_start_matches('/').replace('/', ".");
-            return path.starts_with(&normalized_ptr) || &normalized_ptr == path;
+            return path.starts_with(&normalized_ptr) || normalized_ptr == path;
         }
         false
     }

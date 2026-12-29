@@ -35,9 +35,8 @@ impl PackageRef {
     pub fn parse_purl(purl: &str) -> Option<Self> {
         let rest = purl.strip_prefix("pkg:")?;
         let (eco_path, version) = rest.split_once('@')?;
-        let mut parts = eco_path.splitn(2, '/');
-        let eco = parts.next()?;
-        let name = parts.next()?;
+        let (eco, name) = eco_path.split_once('/')?;
+
         // For OS packages, debian/openssl style — keep both segments in name.
         Some(Self {
             ecosystem: eco.to_string(),
@@ -52,12 +51,8 @@ impl PackageRef {
 /// Splits on `.` and `-`, compares numerically when both sides parse as u64,
 /// otherwise lexically. Returns -1/0/1.
 pub fn version_cmp(a: &str, b: &str) -> i8 {
-    let pa: Vec<&str> = a
-        .split(|c: char| c == '.' || c == '-' || c == '+')
-        .collect();
-    let pb: Vec<&str> = b
-        .split(|c: char| c == '.' || c == '-' || c == '+')
-        .collect();
+    let pa: Vec<&str> = a.split(['.', '-', '+']).collect();
+    let pb: Vec<&str> = b.split(['.', '-', '+']).collect();
     let n = pa.len().max(pb.len());
     for i in 0..n {
         let ai = pa.get(i).copied().unwrap_or("0");

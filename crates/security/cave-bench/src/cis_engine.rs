@@ -193,10 +193,12 @@ fn parse_num(s: &str) -> i64 {
         return i64::from_str_radix(stripped, 8).unwrap_or(0);
     }
     // Octal file modes — three-digit string "0644" or "644"
-    if s.len() <= 4 && s.chars().all(|c| c.is_ascii_digit()) && s.starts_with('0') {
-        if let Ok(n) = i64::from_str_radix(s.trim_start_matches('0'), 8) {
-            return n;
-        }
+    if s.len() <= 4
+        && s.chars().all(|c| c.is_ascii_digit())
+        && s.starts_with('0')
+        && let Ok(n) = i64::from_str_radix(s.trim_start_matches('0'), 8)
+    {
+        return n;
     }
     s.parse::<i64>().unwrap_or(0)
 }

@@ -544,7 +544,7 @@ async fn an_apiserver_with_moods() {
     let n = std::sync::atomic::AtomicUsize::new(0);
     r.server.fail_when(move |s| {
         let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        (s.method != "GET" && i % 3 == 0).then_some([409, 429, 500, 503][i % 4])
+        (s.method != "GET" && i.is_multiple_of(3)).then_some([409, 429, 500, 503][i % 4])
     });
     r.server.create("deployments", deployment("web", 6, "a:1"));
     r.until("version 1", || r.rolled_out("web")).await;

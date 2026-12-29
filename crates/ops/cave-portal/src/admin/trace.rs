@@ -55,7 +55,7 @@ pub fn total_span_rate(rows: &[TraceService]) -> u64 {
     rows.iter().map(|r| u64::from(r.span_count_per_sec)).sum()
 }
 
-pub fn degraded_services<'a>(rows: &'a [TraceService]) -> Vec<&'a TraceService> {
+pub fn degraded_services(rows: &[TraceService]) -> Vec<&TraceService> {
     rows.iter()
         .filter(|s| service_health(s) != "Healthy")
         .collect()

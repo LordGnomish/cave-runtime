@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn provider_serializes_lowercase_wire_values() {
-        let to = |p| serde_json::to_value(&p).unwrap();
+        let to = |p| serde_json::to_value(p).unwrap();
         assert_eq!(to(ConnectedAccountProvider::Google), "google");
         assert_eq!(to(ConnectedAccountProvider::Microsoft), "microsoft");
         assert_eq!(

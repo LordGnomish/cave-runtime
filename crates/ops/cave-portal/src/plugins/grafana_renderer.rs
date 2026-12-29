@@ -115,7 +115,7 @@ pub fn render_timeseries_svg(
     if !matches!(panel.kind, PanelKind::Timeseries) {
         return Err(RendererError::Unsupported(panel.kind));
     }
-    if width < 50 || width > 4000 || height < 30 || height > 4000 {
+    if !(50..=4000).contains(&width) || !(30..=4000).contains(&height) {
         return Err(RendererError::DimensionOverflow);
     }
     let title = escape_xml(&panel.title);

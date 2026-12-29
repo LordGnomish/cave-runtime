@@ -234,7 +234,7 @@ impl MatchCapability {
             FilterOp::Mask => self.values.iter().all(|v| bits & v == *v),
             FilterOp::In => self.values.iter().any(|v| bits & v != 0),
             FilterOp::NotIn => self.values.iter().all(|v| bits & v == 0),
-            FilterOp::Equal => self.values.iter().any(|v| bits == *v),
+            FilterOp::Equal => self.values.contains(&bits),
             FilterOp::NotEqual => self.values.iter().all(|v| bits != *v),
             _ => false,
         }

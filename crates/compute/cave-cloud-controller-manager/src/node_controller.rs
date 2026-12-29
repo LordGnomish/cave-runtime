@@ -345,10 +345,10 @@ pub fn taints_for_state(node: &NodeView, state: InstanceState) -> (Vec<String>, 
     let known: [&str; 2] = [SHUTDOWN_TAINT_KEY, UNREACHABLE_TAINT_KEY];
     let mut add = Vec::new();
     let mut remove = Vec::new();
-    if let Some(ref t) = want_taint {
-        if !has_taint(node, t) {
-            add.push(t.clone());
-        }
+    if let Some(ref t) = want_taint
+        && !has_taint(node, t)
+    {
+        add.push(t.clone());
     }
     for k in known {
         if Some(k.to_string()) != want_taint && has_taint(node, k) {

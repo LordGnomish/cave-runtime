@@ -26,13 +26,13 @@ pub fn list_sessions(
         .into_iter()
         .cloned()
         .collect();
-    rows.sort_by(|a, b| a.expires_unix.cmp(&b.expires_unix));
+    rows.sort_by_key(|a| a.expires_unix);
     Ok(rows)
 }
 
 /// Sessions that will expire within `window_seconds` of `now`,
 /// for the operator's "expiring soon" badge.
-pub fn expiring_within<'a>(rows: &'a [AuthSession], now: i64, window: i64) -> Vec<&'a AuthSession> {
+pub fn expiring_within(rows: &[AuthSession], now: i64, window: i64) -> Vec<&AuthSession> {
     rows.iter()
         .filter(|s| s.expires_unix > now && s.expires_unix - now <= window)
         .collect()

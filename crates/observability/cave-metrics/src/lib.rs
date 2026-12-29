@@ -326,7 +326,7 @@ mod tests {
         if let QueryResult::InstantVector(iv) = result {
             assert!(!iv.is_empty());
             let p50 = iv[0].1;
-            assert!(p50 >= 0.0 && p50 <= 1.0);
+            assert!((0.0..=1.0).contains(&p50));
         }
     }
 
@@ -394,7 +394,7 @@ mod tests {
         db.append(labels, Sample::new(1000, 4.0));
         let engine = Engine::new(Arc::clone(&db));
 
-        for (func, expected) in [
+        for (func, _expected) in [
             ("abs(-4)", "abs"),
             ("ceil(1.1)", "ceil"),
             ("floor(1.9)", "floor"),

@@ -286,10 +286,10 @@ pub fn next_schedule_time(
     let mut steps = 0i64;
     loop {
         // Bail-out on the exclusive lower bound (last).
-        if let Some(lb) = lower_bound_exclusive {
-            if t <= lb {
-                return Ok(None);
-            }
+        if let Some(lb) = lower_bound_exclusive
+            && t <= lb
+        {
+            return Ok(None);
         }
         if t < look_back_floor {
             // Walked the full window without a match — schedule is
@@ -301,7 +301,7 @@ pub fn next_schedule_time(
         if parsed.matches(t) {
             return Ok(Some(t));
         }
-        t = t - Duration::minutes(1);
+        t -= Duration::minutes(1);
         steps += 1;
         if steps > LOOK_BACK_MIN {
             return Err(ScheduleError::Unsatisfiable {
@@ -343,7 +343,7 @@ pub fn next_fire_time(
         if parsed.matches(t) {
             return Ok(t);
         }
-        t = t + Duration::minutes(1);
+        t += Duration::minutes(1);
     }
     Err(ControllerError::InvalidSpec {
         kind: "CronJob",

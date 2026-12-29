@@ -146,7 +146,7 @@ fn expand_directive(inner: &str, ctx: &TemplateContext, rest: &str) -> Option<Ex
         }
         if name == "value" {
             return Some(ExpandedDirective {
-                expanded: ctx.value.map(|v| format_float(v)).unwrap_or_default(),
+                expanded: ctx.value.map(format_float).unwrap_or_default(),
                 consumed_extra: 0,
             });
         }
@@ -161,7 +161,7 @@ fn expand_directive(inner: &str, ctx: &TemplateContext, rest: &str) -> Option<Ex
         }
         if field == "Value" {
             return Some(ExpandedDirective {
-                expanded: ctx.value.map(|v| format_float(v)).unwrap_or_default(),
+                expanded: ctx.value.map(format_float).unwrap_or_default(),
                 consumed_extra: 0,
             });
         }

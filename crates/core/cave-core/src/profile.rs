@@ -533,7 +533,7 @@ mod tests {
 
     #[test]
     fn test_seven_profiles_exist() {
-        let profiles = vec![
+        let profiles = [
             DeploymentProfile::new(Environment::Dev, Provider::Hetzner),
             DeploymentProfile::new(Environment::Dev, Provider::Azure),
             DeploymentProfile::new(Environment::Staging, Provider::Hetzner),

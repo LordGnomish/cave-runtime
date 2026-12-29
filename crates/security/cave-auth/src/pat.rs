@@ -37,10 +37,10 @@ impl PersonalAccessToken {
         if self.revoked {
             return false;
         }
-        if let Some(exp) = self.expires_at {
-            if Utc::now() > exp {
-                return false;
-            }
+        if let Some(exp) = self.expires_at
+            && Utc::now() > exp
+        {
+            return false;
         }
         true
     }
@@ -172,10 +172,10 @@ impl PatService {
             return Err("PAT is revoked or expired".to_string());
         }
 
-        if let Some(scope) = required_scope {
-            if !pat.has_scope(scope) {
-                return Err(format!("PAT lacks required scope: {scope}"));
-            }
+        if let Some(scope) = required_scope
+            && !pat.has_scope(scope)
+        {
+            return Err(format!("PAT lacks required scope: {scope}"));
         }
 
         pat.last_used_at = Some(Utc::now());
@@ -298,7 +298,7 @@ mod tests {
         let svc = PatService::new();
         let user_id = Uuid::new_v4();
 
-        let r1 = svc
+        let _r1 = svc
             .create(
                 user_id,
                 "acme".to_string(),

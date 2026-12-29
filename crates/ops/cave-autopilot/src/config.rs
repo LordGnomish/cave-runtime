@@ -127,10 +127,10 @@ impl AutopilotConfig {
     /// Override mutable knobs from the environment. Currently only the Claude
     /// token budget, so a LaunchAgent can cap cost without a file edit.
     pub fn apply_env_overrides(&mut self) {
-        if let Ok(v) = std::env::var("CAVE_AUTOPILOT_CLAUDE_TOKEN_BUDGET") {
-            if let Ok(n) = v.parse::<u64>() {
-                self.claude_daily_token_budget = n;
-            }
+        if let Ok(v) = std::env::var("CAVE_AUTOPILOT_CLAUDE_TOKEN_BUDGET")
+            && let Ok(n) = v.parse::<u64>()
+        {
+            self.claude_daily_token_budget = n;
         }
     }
 

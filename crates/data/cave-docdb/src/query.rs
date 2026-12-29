@@ -9,8 +9,8 @@ use serde_json::Value;
 pub fn matches_query(doc: &Document, query: &Document) -> bool {
     for (key, query_value) in query {
         if key == "$and" {
-            if let Some(conditions) = query_value.as_array() {
-                if !conditions.iter().all(|cond| {
+            if let Some(conditions) = query_value.as_array()
+                && !conditions.iter().all(|cond| {
                     if let Some(cond_obj) = cond.as_object() {
                         let mut cond_doc = Document::new();
                         for (k, v) in cond_obj {
@@ -20,13 +20,13 @@ pub fn matches_query(doc: &Document, query: &Document) -> bool {
                     } else {
                         false
                     }
-                }) {
-                    return false;
-                }
+                })
+            {
+                return false;
             }
         } else if key == "$or" {
-            if let Some(conditions) = query_value.as_array() {
-                if !conditions.iter().any(|cond| {
+            if let Some(conditions) = query_value.as_array()
+                && !conditions.iter().any(|cond| {
                     if let Some(cond_obj) = cond.as_object() {
                         let mut cond_doc = Document::new();
                         for (k, v) in cond_obj {
@@ -36,9 +36,9 @@ pub fn matches_query(doc: &Document, query: &Document) -> bool {
                     } else {
                         false
                     }
-                }) {
-                    return false;
-                }
+                })
+            {
+                return false;
             }
         } else {
             match doc.get(key) {
@@ -49,11 +49,11 @@ pub fn matches_query(doc: &Document, query: &Document) -> bool {
                 }
                 None => {
                     // Check for $exists
-                    if let Some(obj) = query_value.as_object() {
-                        if let Some(Value::Bool(false)) = obj.get("$exists") {
-                            // Document doesn't have field, which matches $exists: false
-                            continue;
-                        }
+                    if let Some(obj) = query_value.as_object()
+                        && let Some(Value::Bool(false)) = obj.get("$exists")
+                    {
+                        // Document doesn't have field, which matches $exists: false
+                        continue;
                     }
                     return false;
                 }
@@ -69,35 +69,23 @@ pub fn matches_value(doc_value: &Value, query_value: &Value) -> bool {
             // Handle operators
             for (op, op_value) in obj {
                 match op.as_str() {
-                    "$eq" => {
-                        if doc_value != op_value {
-                            return false;
-                        }
+                    "$eq" if doc_value != op_value => {
+                        return false;
                     }
-                    "$ne" => {
-                        if doc_value == op_value {
-                            return false;
-                        }
+                    "$ne" if doc_value == op_value => {
+                        return false;
                     }
-                    "$gt" => {
-                        if !compare_values(doc_value, op_value, |a, b| a > b) {
-                            return false;
-                        }
+                    "$gt" if !compare_values(doc_value, op_value, |a, b| a > b) => {
+                        return false;
                     }
-                    "$gte" => {
-                        if !compare_values(doc_value, op_value, |a, b| a >= b) {
-                            return false;
-                        }
+                    "$gte" if !compare_values(doc_value, op_value, |a, b| a >= b) => {
+                        return false;
                     }
-                    "$lt" => {
-                        if !compare_values(doc_value, op_value, |a, b| a < b) {
-                            return false;
-                        }
+                    "$lt" if !compare_values(doc_value, op_value, |a, b| a < b) => {
+                        return false;
                     }
-                    "$lte" => {
-                        if !compare_values(doc_value, op_value, |a, b| a <= b) {
-                            return false;
-                        }
+                    "$lte" if !compare_values(doc_value, op_value, |a, b| a <= b) => {
+                        return false;
                     }
                     "$in" => {
                         if let Some(arr) = op_value.as_array() {
@@ -109,10 +97,10 @@ pub fn matches_value(doc_value: &Value, query_value: &Value) -> bool {
                         }
                     }
                     "$nin" => {
-                        if let Some(arr) = op_value.as_array() {
-                            if arr.iter().any(|v| doc_value == v) {
-                                return false;
-                            }
+                        if let Some(arr) = op_value.as_array()
+                            && arr.iter().any(|v| doc_value == v)
+                        {
+                            return false;
                         }
                     }
                     "$exists" => {

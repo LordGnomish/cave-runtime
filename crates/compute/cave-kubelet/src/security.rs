@@ -374,10 +374,10 @@ mod tests {
     #[test]
     fn materialize_defaults_when_both_empty() {
         let e = materialize(&pod_default(), &cont_default()).unwrap();
-        assert_eq!(e.privileged, false);
-        assert_eq!(e.allow_privilege_escalation, true);
-        assert_eq!(e.read_only_root_filesystem, false);
-        assert_eq!(e.run_as_non_root, false);
+        assert!(!e.privileged);
+        assert!(e.allow_privilege_escalation);
+        assert!(!e.read_only_root_filesystem);
+        assert!(!e.run_as_non_root);
         assert_eq!(e.proc_mount, ProcMountType::Default);
         assert_eq!(e.seccomp_profile, SeccompProfileType::RuntimeDefault);
         assert_eq!(e.fs_group_change_policy, FsGroupChangePolicy::Always);

@@ -66,13 +66,13 @@ pub fn admit(
     for d in proposed {
         let used = status.used.get(&d.resource).copied().unwrap_or(0);
         let want = used + d.delta;
-        if let Some(hard) = spec.hard.get(&d.resource) {
-            if want > *hard {
-                return AdmissionDecision::Deny(format!(
-                    "{} request would exceed quota {}/{} ({} → {})",
-                    d.resource, used, hard, used, want
-                ));
-            }
+        if let Some(hard) = spec.hard.get(&d.resource)
+            && want > *hard
+        {
+            return AdmissionDecision::Deny(format!(
+                "{} request would exceed quota {}/{} ({} → {})",
+                d.resource, used, hard, used, want
+            ));
         }
     }
     AdmissionDecision::Admit

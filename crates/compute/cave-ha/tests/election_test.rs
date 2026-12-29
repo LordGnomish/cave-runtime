@@ -102,10 +102,10 @@ async fn wait_for_leader(handles: &[RaftHandle], timeout: Duration) -> Option<No
             return None;
         }
         for h in handles {
-            if let Ok(status) = h.status().await {
-                if status.role == "Leader" {
-                    return Some(status.id);
-                }
+            if let Ok(status) = h.status().await
+                && status.role == "Leader"
+            {
+                return Some(status.id);
             }
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -114,10 +114,10 @@ async fn wait_for_leader(handles: &[RaftHandle], timeout: Duration) -> Option<No
 
 async fn get_leader(handles: &[RaftHandle]) -> Option<NodeId> {
     for h in handles {
-        if let Ok(s) = h.status().await {
-            if s.role == "Leader" {
-                return Some(s.id);
-            }
+        if let Ok(s) = h.status().await
+            && s.role == "Leader"
+        {
+            return Some(s.id);
         }
     }
     None
@@ -144,10 +144,10 @@ async fn test_three_node_election() {
     let leaders: Vec<NodeId> = {
         let mut l = vec![];
         for h in &handles {
-            if let Ok(s) = h.status().await {
-                if s.role == "Leader" {
-                    l.push(s.id);
-                }
+            if let Ok(s) = h.status().await
+                && s.role == "Leader"
+            {
+                l.push(s.id);
             }
         }
         l
@@ -186,11 +186,12 @@ async fn test_leader_failover() {
     let mut new_leader = None;
     while tokio::time::Instant::now() < deadline {
         for h in &remaining {
-            if let Ok(s) = h.status().await {
-                if s.role == "Leader" && s.id != leader_id {
-                    new_leader = Some(s.id);
-                    break;
-                }
+            if let Ok(s) = h.status().await
+                && s.role == "Leader"
+                && s.id != leader_id
+            {
+                new_leader = Some(s.id);
+                break;
             }
         }
         if new_leader.is_some() {

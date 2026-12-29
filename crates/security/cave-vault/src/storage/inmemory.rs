@@ -58,7 +58,7 @@ impl Backend for InMemoryBackend {
     fn list(&self, prefix: &str) -> Result<Vec<String>, StorageError> {
         let g = self.inner.read().expect("poisoned");
         let keys: Vec<&str> = g.keys().map(|s| s.as_str()).collect();
-        Ok(collect_one_level_children(prefix, keys.into_iter()))
+        Ok(collect_one_level_children(prefix, keys))
     }
 
     fn exists(&self, path: &str) -> Result<bool, StorageError> {

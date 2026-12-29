@@ -28,44 +28,44 @@ pub fn generate_alerts(service: &UpstreamService) -> Vec<UpstreamAlert> {
     let mut alerts = Vec::new();
     let now = Utc::now();
 
-    if let Some(days) = days_until_eol(service) {
-        if days >= 0 && days <= 90 {
-            alerts.push(UpstreamAlert {
-                upstream_id: service.id,
-                alert_type: UpstreamAlertType::EolWarning,
-                message: format!(
-                    "Service '{}' reaches end-of-life in {} days",
-                    service.name, days
-                ),
-                severity: if days <= 14 {
-                    "critical".to_string()
-                } else {
-                    "warning".to_string()
-                },
-                created_at: now,
-                resolved_at: None,
-            });
-        }
+    if let Some(days) = days_until_eol(service)
+        && (0..=90).contains(&days)
+    {
+        alerts.push(UpstreamAlert {
+            upstream_id: service.id,
+            alert_type: UpstreamAlertType::EolWarning,
+            message: format!(
+                "Service '{}' reaches end-of-life in {} days",
+                service.name, days
+            ),
+            severity: if days <= 14 {
+                "critical".to_string()
+            } else {
+                "warning".to_string()
+            },
+            created_at: now,
+            resolved_at: None,
+        });
     }
 
-    if let Some(days) = days_until_deprecation(service) {
-        if days >= 0 && days <= 30 {
-            alerts.push(UpstreamAlert {
-                upstream_id: service.id,
-                alert_type: UpstreamAlertType::DeprecationWarning,
-                message: format!(
-                    "Service '{}' will be deprecated in {} days",
-                    service.name, days
-                ),
-                severity: if days <= 7 {
-                    "critical".to_string()
-                } else {
-                    "warning".to_string()
-                },
-                created_at: now,
-                resolved_at: None,
-            });
-        }
+    if let Some(days) = days_until_deprecation(service)
+        && (0..=30).contains(&days)
+    {
+        alerts.push(UpstreamAlert {
+            upstream_id: service.id,
+            alert_type: UpstreamAlertType::DeprecationWarning,
+            message: format!(
+                "Service '{}' will be deprecated in {} days",
+                service.name, days
+            ),
+            severity: if days <= 7 {
+                "critical".to_string()
+            } else {
+                "warning".to_string()
+            },
+            created_at: now,
+            resolved_at: None,
+        });
     }
 
     alerts

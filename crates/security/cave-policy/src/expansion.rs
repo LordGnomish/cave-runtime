@@ -573,10 +573,10 @@ impl TemplateDb {
             let mut ids: Vec<&String> = ids.iter().collect();
             ids.sort();
             for id in ids {
-                if let Some(state) = self.store.get(id) {
-                    if !state.has_conflicts {
-                        out.push(state.template.clone());
-                    }
+                if let Some(state) = self.store.get(id)
+                    && !state.has_conflicts
+                {
+                    out.push(state.template.clone());
                 }
             }
         }

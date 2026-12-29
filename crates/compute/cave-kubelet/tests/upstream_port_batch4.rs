@@ -257,7 +257,7 @@ fn upstream_event_channel_full_drops_excess() {
     let out = bounded.relist(t0() + ChronoDuration::seconds(2), p2);
     assert_eq!(out.events.len(), 4, "events capped at channel capacity");
     assert_eq!(out.dropped, 1, "exactly one event dropped");
-    let all_possible = vec![
+    let all_possible = [
         ev("1234", PodLifecycleEventType::ContainerRemoved, "c1"),
         ev("1234", PodLifecycleEventType::ContainerDied, "c2"),
         ev("1234", PodLifecycleEventType::ContainerStarted, "c3"),

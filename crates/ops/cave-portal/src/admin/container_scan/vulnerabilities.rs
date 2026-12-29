@@ -36,9 +36,7 @@ pub fn total_critical(rows: &[ContainerScanResult]) -> u64 {
     rows.iter().map(|r| r.critical_cves as u64).sum()
 }
 
-pub fn images_with_zero_critical<'a>(
-    rows: &'a [ContainerScanResult],
-) -> Vec<&'a ContainerScanResult> {
+pub fn images_with_zero_critical(rows: &[ContainerScanResult]) -> Vec<&ContainerScanResult> {
     rows.iter().filter(|r| r.critical_cves == 0).collect()
 }
 

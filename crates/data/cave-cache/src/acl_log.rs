@@ -166,10 +166,10 @@ impl AclLog {
                 let drop = entries.len() - capacity;
                 entries.drain(0..drop);
             }
-        } else if let Some(dir) = p.parent() {
-            if !dir.as_os_str().is_empty() {
-                std::fs::create_dir_all(dir)?;
-            }
+        } else if let Some(dir) = p.parent()
+            && !dir.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(dir)?;
         }
         Ok(AclLog {
             path: Some(p),
@@ -215,10 +215,10 @@ impl AclLog {
     pub fn reset(&self) -> std::io::Result<()> {
         let mut guard = self.entries.lock().unwrap();
         guard.clear();
-        if let Some(path) = &self.path {
-            if path.exists() {
-                File::create(path)?; // truncate
-            }
+        if let Some(path) = &self.path
+            && path.exists()
+        {
+            File::create(path)?; // truncate
         }
         Ok(())
     }
@@ -321,7 +321,7 @@ mod tests {
             "x",
         ))
         .unwrap();
-        assert!(log.len() > 0);
+        assert!(!log.is_empty());
         log.reset().unwrap();
         assert_eq!(log.len(), 0);
         // Reopening shows the disk is also empty.

@@ -200,18 +200,17 @@ impl MvccEngine {
 
     async fn apply_delete(&self, revision: i64, key: Vec<u8>) {
         let mut data = self.data.write().await;
-        if let Some(versions) = data.get_mut(&key) {
-            if let Some(last) = versions.last() {
-                if last.value.is_some() {
-                    versions.push(KeyVersion {
-                        create_revision: last.create_revision,
-                        mod_revision: revision,
-                        version: last.version,
-                        value: None, // tombstone
-                        lease_id: 0,
-                    });
-                }
-            }
+        if let Some(versions) = data.get_mut(&key)
+            && let Some(last) = versions.last()
+            && last.value.is_some()
+        {
+            versions.push(KeyVersion {
+                create_revision: last.create_revision,
+                mod_revision: revision,
+                version: last.version,
+                value: None, // tombstone
+                lease_id: 0,
+            });
         }
         self.revision.fetch_max(revision + 1, Ordering::SeqCst);
     }
@@ -299,12 +298,11 @@ impl MvccEngine {
         drop(data);
 
         // Attach key to lease if applicable
-        if lease_id != 0 {
-            if let Some(lease) = self.leases.write().await.get_mut(&lease_id) {
-                if !lease.keys.contains(&key) {
-                    lease.keys.push(key.clone());
-                }
-            }
+        if lease_id != 0
+            && let Some(lease) = self.leases.write().await.get_mut(&lease_id)
+            && !lease.keys.contains(&key)
+        {
+            lease.keys.push(key.clone());
         }
 
         // WAL
@@ -395,23 +393,23 @@ impl MvccEngine {
 
         for (k, versions) in iter {
             let kv_at_rev = versions.iter().rev().find(|v| v.mod_revision <= at_rev);
-            if let Some(kv) = kv_at_rev {
-                if kv.value.is_some() {
-                    result.push(KvPair {
-                        key: k.clone(),
-                        value: if keys_only {
-                            vec![]
-                        } else {
-                            kv.value.clone().unwrap_or_default()
-                        },
-                        create_revision: kv.create_revision,
-                        mod_revision: kv.mod_revision,
-                        version: kv.version,
-                        lease_id: kv.lease_id,
-                    });
-                    if limit > 0 && result.len() as i64 >= limit {
-                        break;
-                    }
+            if let Some(kv) = kv_at_rev
+                && kv.value.is_some()
+            {
+                result.push(KvPair {
+                    key: k.clone(),
+                    value: if keys_only {
+                        vec![]
+                    } else {
+                        kv.value.clone().unwrap_or_default()
+                    },
+                    create_revision: kv.create_revision,
+                    mod_revision: kv.mod_revision,
+                    version: kv.version,
+                    lease_id: kv.lease_id,
+                });
+                if limit > 0 && result.len() as i64 >= limit {
+                    break;
                 }
             }
         }
@@ -446,29 +444,28 @@ impl MvccEngine {
         let mut prev_kvs = Vec::new();
 
         for k in &keys_to_delete {
-            if let Some(versions) = data.get_mut(k) {
-                if let Some(last) = versions.last() {
-                    if last.value.is_some() {
-                        if prev_kv {
-                            prev_kvs.push(KvPair {
-                                key: k.clone(),
-                                value: last.value.clone().unwrap_or_default(),
-                                create_revision: last.create_revision,
-                                mod_revision: last.mod_revision,
-                                version: last.version,
-                                lease_id: last.lease_id,
-                            });
-                        }
-                        versions.push(KeyVersion {
-                            create_revision: last.create_revision,
-                            mod_revision: rev,
-                            version: last.version,
-                            value: None,
-                            lease_id: 0,
-                        });
-                        deleted += 1;
-                    }
+            if let Some(versions) = data.get_mut(k)
+                && let Some(last) = versions.last()
+                && last.value.is_some()
+            {
+                if prev_kv {
+                    prev_kvs.push(KvPair {
+                        key: k.clone(),
+                        value: last.value.clone().unwrap_or_default(),
+                        create_revision: last.create_revision,
+                        mod_revision: last.mod_revision,
+                        version: last.version,
+                        lease_id: last.lease_id,
+                    });
                 }
+                versions.push(KeyVersion {
+                    create_revision: last.create_revision,
+                    mod_revision: rev,
+                    version: last.version,
+                    value: None,
+                    lease_id: 0,
+                });
+                deleted += 1;
             }
         }
         drop(data);
@@ -509,7 +506,7 @@ impl MvccEngine {
     }
 
     pub async fn txn(&self, txn: TxnRequest) -> StoreResult<TxnResponse> {
-        let current_rev = self.current_revision();
+        let _current_rev = self.current_revision();
         let data = self.data.read().await;
 
         // Evaluate compares

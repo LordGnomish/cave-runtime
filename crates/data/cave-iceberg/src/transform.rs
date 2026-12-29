@@ -104,7 +104,7 @@ impl Transform {
 
     /// Apply `truncate[W]` to a string: take the first W bytes (UTF-8 safe
     /// at byte boundary — caller responsible for not splitting code points).
-    pub fn apply_truncate_str<'a>(self, v: &'a str) -> Option<&'a str> {
+    pub fn apply_truncate_str(self, v: &str) -> Option<&str> {
         match self {
             Self::Truncate(w) => {
                 let w = w as usize;

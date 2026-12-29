@@ -53,7 +53,7 @@ pub fn build(
     ])
 }
 
-pub fn worst_severity_present<'a>(rows: &'a [ReportRow]) -> Option<&'a ReportRow> {
+pub fn worst_severity_present(rows: &[ReportRow]) -> Option<&ReportRow> {
     rows.iter().find(|r| r.image_count > 0)
 }
 

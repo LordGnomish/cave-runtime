@@ -16,15 +16,15 @@ pub fn validate_spec(schema: &Value, value: &Value) -> CrossplaneResult<()> {
 
 fn validate_at(schema: &Value, value: &Value, path: &str) -> CrossplaneResult<()> {
     // type
-    if let Some(t) = schema.get("type").and_then(|v| v.as_str()) {
-        if !type_matches(t, value) {
-            return Err(CrossplaneError::XrdValidation(format!(
-                "{}: expected type {} but got {}",
-                path,
-                t,
-                value_kind(value)
-            )));
-        }
+    if let Some(t) = schema.get("type").and_then(|v| v.as_str())
+        && !type_matches(t, value)
+    {
+        return Err(CrossplaneError::XrdValidation(format!(
+            "{}: expected type {} but got {}",
+            path,
+            t,
+            value_kind(value)
+        )));
     }
 
     match value {
@@ -32,13 +32,13 @@ fn validate_at(schema: &Value, value: &Value, path: &str) -> CrossplaneResult<()
             // required
             if let Some(req) = schema.get("required").and_then(|v| v.as_array()) {
                 for r in req {
-                    if let Some(name) = r.as_str() {
-                        if !o.contains_key(name) {
-                            return Err(CrossplaneError::XrdValidation(format!(
-                                "{}: required field '{}' missing",
-                                path, name
-                            )));
-                        }
+                    if let Some(name) = r.as_str()
+                        && !o.contains_key(name)
+                    {
+                        return Err(CrossplaneError::XrdValidation(format!(
+                            "{}: required field '{}' missing",
+                            path, name
+                        )));
                     }
                 }
             }
@@ -52,25 +52,25 @@ fn validate_at(schema: &Value, value: &Value, path: &str) -> CrossplaneResult<()
             }
         }
         Value::String(s) => {
-            if let Some(min) = schema.get("minLength").and_then(|v| v.as_u64()) {
-                if (s.chars().count() as u64) < min {
-                    return Err(CrossplaneError::XrdValidation(format!(
-                        "{}: minLength {} not met (got {})",
-                        path,
-                        min,
-                        s.chars().count()
-                    )));
-                }
+            if let Some(min) = schema.get("minLength").and_then(|v| v.as_u64())
+                && (s.chars().count() as u64) < min
+            {
+                return Err(CrossplaneError::XrdValidation(format!(
+                    "{}: minLength {} not met (got {})",
+                    path,
+                    min,
+                    s.chars().count()
+                )));
             }
-            if let Some(max) = schema.get("maxLength").and_then(|v| v.as_u64()) {
-                if (s.chars().count() as u64) > max {
-                    return Err(CrossplaneError::XrdValidation(format!(
-                        "{}: maxLength {} exceeded (got {})",
-                        path,
-                        max,
-                        s.chars().count()
-                    )));
-                }
+            if let Some(max) = schema.get("maxLength").and_then(|v| v.as_u64())
+                && (s.chars().count() as u64) > max
+            {
+                return Err(CrossplaneError::XrdValidation(format!(
+                    "{}: maxLength {} exceeded (got {})",
+                    path,
+                    max,
+                    s.chars().count()
+                )));
             }
             if let Some(pat) = schema.get("pattern").and_then(|v| v.as_str()) {
                 let re = Regex::new(pat).map_err(|e| {
@@ -87,31 +87,31 @@ fn validate_at(schema: &Value, value: &Value, path: &str) -> CrossplaneResult<()
                 }
             }
             // enum
-            if let Some(en) = schema.get("enum").and_then(|v| v.as_array()) {
-                if !en.iter().any(|e| e.as_str() == Some(s.as_str())) {
-                    return Err(CrossplaneError::XrdValidation(format!(
-                        "{}: value '{}' not in enum",
-                        path, s
-                    )));
-                }
+            if let Some(en) = schema.get("enum").and_then(|v| v.as_array())
+                && !en.iter().any(|e| e.as_str() == Some(s.as_str()))
+            {
+                return Err(CrossplaneError::XrdValidation(format!(
+                    "{}: value '{}' not in enum",
+                    path, s
+                )));
             }
         }
         Value::Number(n) => {
-            if let Some(min) = schema.get("minimum").and_then(|v| v.as_f64()) {
-                if n.as_f64().unwrap_or(0.0) < min {
-                    return Err(CrossplaneError::XrdValidation(format!(
-                        "{}: minimum {} not met",
-                        path, min
-                    )));
-                }
+            if let Some(min) = schema.get("minimum").and_then(|v| v.as_f64())
+                && n.as_f64().unwrap_or(0.0) < min
+            {
+                return Err(CrossplaneError::XrdValidation(format!(
+                    "{}: minimum {} not met",
+                    path, min
+                )));
             }
-            if let Some(max) = schema.get("maximum").and_then(|v| v.as_f64()) {
-                if n.as_f64().unwrap_or(0.0) > max {
-                    return Err(CrossplaneError::XrdValidation(format!(
-                        "{}: maximum {} exceeded",
-                        path, max
-                    )));
-                }
+            if let Some(max) = schema.get("maximum").and_then(|v| v.as_f64())
+                && n.as_f64().unwrap_or(0.0) > max
+            {
+                return Err(CrossplaneError::XrdValidation(format!(
+                    "{}: maximum {} exceeded",
+                    path, max
+                )));
             }
         }
         Value::Array(arr) => {
@@ -120,13 +120,13 @@ fn validate_at(schema: &Value, value: &Value, path: &str) -> CrossplaneResult<()
                     validate_at(items_schema, item, &format!("{}[{}]", path, i))?;
                 }
             }
-            if let Some(min) = schema.get("minItems").and_then(|v| v.as_u64()) {
-                if (arr.len() as u64) < min {
-                    return Err(CrossplaneError::XrdValidation(format!(
-                        "{}: minItems {} not met",
-                        path, min
-                    )));
-                }
+            if let Some(min) = schema.get("minItems").and_then(|v| v.as_u64())
+                && (arr.len() as u64) < min
+            {
+                return Err(CrossplaneError::XrdValidation(format!(
+                    "{}: minItems {} not met",
+                    path, min
+                )));
             }
         }
         _ => {}

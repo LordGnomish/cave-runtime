@@ -82,7 +82,7 @@ impl GatewayRouter {
             .messages
             .iter()
             .filter_map(|m| m.content.as_text())
-            .map(|t| crate::cost::estimate_tokens(t))
+            .map(crate::cost::estimate_tokens)
             .sum();
 
         if let Err(e) = self.rate_limiter.check(consumer, estimated_tokens) {
@@ -174,7 +174,7 @@ impl GatewayRouter {
 
     async fn dispatch(
         &self,
-        consumer: &str,
+        _consumer: &str,
         preferred_provider: &str,
         req: &ChatCompletionRequest,
     ) -> GatewayResult<ChatCompletionResponse> {

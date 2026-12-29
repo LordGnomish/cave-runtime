@@ -183,10 +183,10 @@ fn lookup(
     range_binding: Option<(&str, &str)>,
     name: &str,
 ) -> TemplateResult<TemplateValue> {
-    if let Some((bind_name, bind_value)) = range_binding {
-        if name == bind_name {
-            return Ok(TemplateValue::Scalar(bind_value.to_string()));
-        }
+    if let Some((bind_name, bind_value)) = range_binding
+        && name == bind_name
+    {
+        return Ok(TemplateValue::Scalar(bind_value.to_string()));
     }
     ctx.get(name)
         .cloned()

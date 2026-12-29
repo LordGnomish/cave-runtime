@@ -172,9 +172,9 @@ mod tests {
         let to_prune = versions_to_prune(&versions, 5);
         assert_eq!(to_prune.len(), 5);
         // Should prune oldest first
-        let pruned_numbers: Vec<u64> = to_prune
+        let _pruned_numbers: Vec<u64> = to_prune
             .iter()
-            .filter_map(|href| {
+            .filter_map(|_href| {
                 // Extract number from href for test validation
                 // In real code would query by href
                 None::<u64>

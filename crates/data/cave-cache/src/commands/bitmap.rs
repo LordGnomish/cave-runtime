@@ -96,7 +96,7 @@ pub fn cmd_bitcount(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
                     // Optional BYTE/BIT unit
                     let is_bit = args
                         .get(4)
-                        .map(|u| u.to_ascii_uppercase() == b"BIT")
+                        .map(|u| u.eq_ignore_ascii_case(b"BIT"))
                         .unwrap_or(false);
                     if is_bit {
                         bit_range_to_bytes(s, e, v.len())
@@ -394,7 +394,7 @@ fn get_bits(bytes: &[u8], offset: usize, bits: u8) -> u64 {
 }
 
 fn set_bits(bytes: &mut Vec<u8>, offset: usize, bits: u8, val: u64) {
-    let needed = (offset + bits as usize + 7) / 8;
+    let needed = (offset + bits as usize).div_ceil(8);
     if bytes.len() < needed {
         bytes.resize(needed, 0);
     }
@@ -480,7 +480,7 @@ fn bitfield_incrby(
     let old = bitfield_get(db, key, is_signed, bits, offset)?;
     let new_val = old.wrapping_add(delta);
 
-    let (result, overflowed) = if is_signed {
+    let (result, _overflowed) = if is_signed {
         let min = if bits == 64 {
             i64::MIN
         } else {

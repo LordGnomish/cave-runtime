@@ -67,11 +67,10 @@ pub async fn handle_tail(ws: WebSocket, logql_query: String, tenant: String, sto
                                 }],
                                 dropped_entries: vec![],
                             };
-                            if let Ok(json) = serde_json::to_string(&resp) {
-                                if sender.send(Message::Text(json.into())).await.is_err() {
+                            if let Ok(json) = serde_json::to_string(&resp)
+                                && sender.send(Message::Text(json.into())).await.is_err() {
                                     break; // client disconnected
                                 }
-                            }
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {

@@ -744,9 +744,9 @@ mod tests {
                 },
                 tdd_compliance: None,
             })
-            .and_then(|r| {
+            .map(|r| {
                 let _ = self.crate_name;
-                Ok(r)
+                r
             })
         }
     }

@@ -88,10 +88,10 @@ pub fn sweep_at(
         if age < cfg.grace_seconds {
             continue;
         }
-        if let Some(max) = cfg.max_orphans {
-            if orphans.len() >= max {
-                break;
-            }
+        if let Some(max) = cfg.max_orphans
+            && orphans.len() >= max
+        {
+            break;
         }
         reclaimable += b.size;
         orphans.push(b.clone());

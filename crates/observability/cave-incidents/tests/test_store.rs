@@ -112,7 +112,7 @@ fn test_store_list_all() {
 #[test]
 fn test_store_list_open_only() {
     let store = IncidentStore::new();
-    let mut i1 = engine::create_incident(make_request("Open", IncidentSeverity::P2));
+    let i1 = engine::create_incident(make_request("Open", IncidentSeverity::P2));
     let mut i2 = engine::create_incident(make_request("Resolved", IncidentSeverity::P2));
     let user = Uuid::new_v4();
     engine::acknowledge(&mut i2, user).unwrap();

@@ -47,7 +47,7 @@ pub fn cmd_geoadd(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
         }
     }
 
-    if (args.len() - i) % 3 != 0 {
+    if !(args.len() - i).is_multiple_of(3) {
         return Err(CacheError::Syntax);
     }
 
@@ -78,7 +78,9 @@ pub fn cmd_geoadd(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
         let member = args[i + 2].clone();
         i += 3;
 
-        if lon < GEO_LON_MIN || lon > GEO_LON_MAX || lat < GEO_LAT_MIN || lat > GEO_LAT_MAX {
+        if !(GEO_LON_MIN..=GEO_LON_MAX).contains(&lon)
+            || !(GEO_LAT_MIN..=GEO_LAT_MAX).contains(&lat)
+        {
             return Err(CacheError::generic("ERR invalid longitude,latitude pair"));
         }
 
@@ -131,7 +133,7 @@ pub fn cmd_geodist(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
 fn get_geo_pos(db: &mut Db, key: &[u8], member: &[u8]) -> CacheResult<Option<(f64, f64)>> {
     match db.get_typed(key, "zset")? {
         Some(e) => match &e.value {
-            Value::ZSet(z) => Ok(z.score(member).map(|score| decode_geohash(score))),
+            Value::ZSet(z) => Ok(z.score(member).map(decode_geohash)),
             _ => unreachable!(),
         },
         None => Ok(None),

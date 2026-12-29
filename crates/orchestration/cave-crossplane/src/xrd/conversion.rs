@@ -19,13 +19,12 @@ pub fn convert_v1_to_v2(v1: &Value) -> Value {
         .as_object_mut()
         .and_then(|o| o.get_mut("spec"))
         .and_then(|s| s.as_object_mut())
+        && !spec.contains_key("defaultCompositeDeletePolicy")
     {
-        if !spec.contains_key("defaultCompositeDeletePolicy") {
-            spec.insert(
-                "defaultCompositeDeletePolicy".into(),
-                Value::String("Background".into()),
-            );
-        }
+        spec.insert(
+            "defaultCompositeDeletePolicy".into(),
+            Value::String("Background".into()),
+        );
     }
     v2
 }
@@ -70,7 +69,7 @@ pub enum XrdApiVersion {
 }
 
 /// Pick the storage version from a list of XrdSpecVersion JSON objects.
-pub fn storage_version<'a>(versions: &'a [Value]) -> Option<&'a Value> {
+pub fn storage_version(versions: &[Value]) -> Option<&Value> {
     versions
         .iter()
         .find(|v| v.get("referenceable").and_then(|x| x.as_bool()) == Some(true))

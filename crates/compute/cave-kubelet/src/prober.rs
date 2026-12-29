@@ -79,7 +79,7 @@ pub enum CoordinatorEvent {
 /// Per-container ledger entry the coordinator carries. Records the
 /// last decision *fed back to the sync loop* so duplicate decisions
 /// are suppressed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct LedgerEntry {
     last_ready: Option<bool>,
     last_startup_complete: bool,
@@ -93,17 +93,6 @@ struct LedgerEntry {
     /// call `mark_restart_completed` (defensive: prevents an
     /// indefinite "we already restarted" state).
     last_restart_at: Option<DateTime<Utc>>,
-}
-
-impl Default for LedgerEntry {
-    fn default() -> Self {
-        Self {
-            last_ready: None,
-            last_startup_complete: false,
-            restart_in_flight: false,
-            last_restart_at: None,
-        }
-    }
 }
 
 /// Coordinator configuration knobs.

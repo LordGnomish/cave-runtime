@@ -148,7 +148,7 @@ impl SettingsStore {
         tenant: &str,
         key: &str,
     ) -> Result<(), SettingsError> {
-        let admin_only = ADMIN_ONLY_KEYS.iter().any(|k| *k == key);
+        let admin_only = ADMIN_ONLY_KEYS.contains(&key);
         if admin_only {
             Guard::admin_only().authorize(principal, None)?;
         } else {

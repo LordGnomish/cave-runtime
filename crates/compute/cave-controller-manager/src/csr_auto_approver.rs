@@ -176,7 +176,7 @@ mod tests {
         );
         let c = csr(SIGNER_KUBE_APISERVER_CLIENT_KUBELET, vec![]);
         let s = subj_client("worker-1");
-        let r = user("system:node:worker-1", vec!["system:nodes".into()]);
+        let r = user("system:node:worker-1", vec!["system:nodes"]);
         assert_eq!(evaluate(&c, &s, &r), AutoApproveDecision::SelfNodeClient);
     }
 
@@ -190,7 +190,7 @@ mod tests {
         let c = csr(SIGNER_KUBE_APISERVER_CLIENT_KUBELET, vec![]);
         let s = subj_client("worker-1");
         // User is requesting cert for someone else's node.
-        let r = user("system:node:worker-2", vec!["system:nodes".into()]);
+        let r = user("system:node:worker-2", vec!["system:nodes"]);
         match evaluate(&c, &s, &r) {
             AutoApproveDecision::NotEligible(_) => {}
             other => panic!("expected NotEligible, got {other:?}"),
@@ -209,7 +209,7 @@ mod tests {
             vec![CsrCondition::Approved],
         );
         let s = subj_client("w");
-        let r = user("system:node:w", vec!["system:nodes".into()]);
+        let r = user("system:node:w", vec!["system:nodes"]);
         match evaluate(&c, &s, &r) {
             AutoApproveDecision::NotEligible(_) => {}
             other => panic!("expected NotEligible, got {other:?}"),
@@ -228,7 +228,7 @@ mod tests {
             vec![CsrCondition::Denied],
         );
         let s = subj_client("w");
-        let r = user("system:node:w", vec!["system:nodes".into()]);
+        let r = user("system:node:w", vec!["system:nodes"]);
         match evaluate(&c, &s, &r) {
             AutoApproveDecision::NotEligible(_) => {}
             other => panic!("expected NotEligible, got {other:?}"),
@@ -244,7 +244,7 @@ mod tests {
         );
         let c = csr(SIGNER_KUBELET_SERVING, vec![]);
         let s = subj_client("w");
-        let r = user("system:node:w", vec!["system:nodes".into()]);
+        let r = user("system:node:w", vec!["system:nodes"]);
         match evaluate(&c, &s, &r) {
             AutoApproveDecision::NotEligible(_) => {}
             other => panic!("expected NotEligible, got {other:?}"),
@@ -260,7 +260,7 @@ mod tests {
         );
         let c = csr(SIGNER_KUBE_APISERVER_CLIENT_KUBELET, vec![]);
         let s = subj_client("worker-1");
-        let r = user("system:bootstrap:abc", vec!["other-group".into()]);
+        let r = user("system:bootstrap:abc", vec!["other-group"]);
         match evaluate(&c, &s, &r) {
             AutoApproveDecision::NotEligible(_) => {}
             other => panic!("expected NotEligible, got {other:?}"),
@@ -276,7 +276,7 @@ mod tests {
         );
         let c = csr("example.com/custom", vec![]);
         let s = subj_client("w");
-        let r = user("system:node:w", vec!["system:nodes".into()]);
+        let r = user("system:node:w", vec!["system:nodes"]);
         match evaluate(&c, &s, &r) {
             AutoApproveDecision::NotEligible(_) => {}
             other => panic!("expected NotEligible, got {other:?}"),

@@ -187,6 +187,12 @@ pub struct GroupCoordinator {
     groups: DashMap<String, ConsumerGroup>,
 }
 
+impl Default for GroupCoordinator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl GroupCoordinator {
     pub fn new() -> Self {
         Self {

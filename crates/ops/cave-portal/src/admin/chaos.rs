@@ -58,7 +58,7 @@ pub fn group_by_kind(rows: &[ChaosExperiment]) -> Vec<(String, usize)> {
     acc.into_iter().collect()
 }
 
-pub fn never_run<'a>(rows: &'a [ChaosExperiment]) -> Vec<&'a ChaosExperiment> {
+pub fn never_run(rows: &[ChaosExperiment]) -> Vec<&ChaosExperiment> {
     rows.iter().filter(|e| e.last_run_unix.is_none()).collect()
 }
 

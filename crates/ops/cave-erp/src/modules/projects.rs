@@ -375,7 +375,7 @@ mod tests {
     fn test_project_summary_aggregates_correctly() {
         let project_id = Uuid::new_v4();
 
-        let tasks = vec![
+        let tasks = [
             Task {
                 id: Uuid::new_v4(),
                 project_id,

@@ -178,7 +178,7 @@ pub fn cmd_mget(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
 // ── MSET / MSETNX ────────────────────────────────────────────────────────────
 
 pub fn cmd_mset(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
-    if args.len() < 3 || (args.len() - 1) % 2 != 0 {
+    if args.len() < 3 || !(args.len() - 1).is_multiple_of(2) {
         return Err(CacheError::wrong_arity("mset"));
     }
     let mut i = 1;
@@ -192,7 +192,7 @@ pub fn cmd_mset(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
 }
 
 pub fn cmd_msetnx(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
-    if args.len() < 3 || (args.len() - 1) % 2 != 0 {
+    if args.len() < 3 || !(args.len() - 1).is_multiple_of(2) {
         return Err(CacheError::wrong_arity("msetnx"));
     }
     // Check none exist first

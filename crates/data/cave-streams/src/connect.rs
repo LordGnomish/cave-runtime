@@ -199,6 +199,12 @@ pub struct ConnectCluster {
     plugins: DashMap<String, String>,
 }
 
+impl Default for ConnectCluster {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ConnectCluster {
     pub fn new() -> Self {
         let cluster = Self {

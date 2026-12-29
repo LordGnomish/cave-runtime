@@ -82,10 +82,10 @@ impl DependencyGraph {
         if let Some(prev) = self.nodes.get(&id).cloned() {
             for prev_owner in &prev.owners {
                 let oid = ObjectId::new(prev_owner.uid.clone());
-                if !owner_uids.contains(&oid) {
-                    if let Some(parent) = self.nodes.get_mut(&oid) {
-                        parent.dependents.remove(&id);
-                    }
+                if !owner_uids.contains(&oid)
+                    && let Some(parent) = self.nodes.get_mut(&oid)
+                {
+                    parent.dependents.remove(&id);
                 }
             }
         }
@@ -99,7 +99,7 @@ impl DependencyGraph {
         self.nodes.insert(
             id.clone(),
             GraphNode {
-                owners: owners,
+                owners,
                 dependents: existing_dependents,
             },
         );

@@ -227,7 +227,7 @@ impl Ca {
                 .by_serial
                 .get(&parent_serial)
                 .cloned()
-                .ok_or_else(|| PkiError::ParentNotFound(parent_serial))?;
+                .ok_or(PkiError::ParentNotFound(parent_serial))?;
             chain.push(parent.clone());
             current = parent;
         }

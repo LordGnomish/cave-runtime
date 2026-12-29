@@ -88,9 +88,9 @@ impl RdbmsBackend {
                 checksum   INTEGER NOT NULL
             );"#,
         )?;
-        let mut exec = RusqliteMigrationExec { conn: &mut *guard };
+        let mut exec = RusqliteMigrationExec { conn: &mut guard };
         migration::run(&migration::baseline_migrations(), &mut exec)
-            .map_err(|e| PersistenceError::Migration(e))?;
+            .map_err(PersistenceError::Migration)?;
         Ok(())
     }
 
@@ -99,7 +99,7 @@ impl RdbmsBackend {
         F: FnOnce(&mut Connection) -> Result<R>,
     {
         let mut guard = self.conn.lock().expect("conn mutex poisoned");
-        f(&mut *guard)
+        f(&mut guard)
     }
 
     /// List entries in `cave_auth_schema_history` — used by tests.

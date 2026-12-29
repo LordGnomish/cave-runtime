@@ -14,73 +14,71 @@ impl SecretScanner {
         let mut findings = vec![];
 
         // AWS Access Key pattern: AKIA[0-9A-Z]{16}
-        if let Ok(re) = Regex::new(r"AKIA[0-9A-Z]{16}") {
-            if re.is_match(content) {
-                let mut f = Finding::new(
-                    "SEC-001".to_string(),
-                    "AWS Access Key detected".to_string(),
-                    FindingCategory::ExposedSecret,
-                    Severity::Critical,
-                    "AWS Access Key found in content".to_string(),
-                    "Exposed AWS credentials can lead to account compromise".to_string(),
-                );
-                f.remediation = Some("Rotate the AWS access key immediately".to_string());
-                f.confidence = Confidence::Confirmed;
-                findings.push(f);
-            }
+        if let Ok(re) = Regex::new(r"AKIA[0-9A-Z]{16}")
+            && re.is_match(content)
+        {
+            let mut f = Finding::new(
+                "SEC-001".to_string(),
+                "AWS Access Key detected".to_string(),
+                FindingCategory::ExposedSecret,
+                Severity::Critical,
+                "AWS Access Key found in content".to_string(),
+                "Exposed AWS credentials can lead to account compromise".to_string(),
+            );
+            f.remediation = Some("Rotate the AWS access key immediately".to_string());
+            f.confidence = Confidence::Confirmed;
+            findings.push(f);
         }
 
         // GitHub Token pattern: ghp_[A-Za-z0-9]{36}
-        if let Ok(re) = Regex::new(r"ghp_[A-Za-z0-9]{36}") {
-            if re.is_match(content) {
-                let mut f = Finding::new(
-                    "SEC-002".to_string(),
-                    "GitHub Personal Access Token detected".to_string(),
-                    FindingCategory::ExposedSecret,
-                    Severity::Critical,
-                    "GitHub PAT found in content".to_string(),
-                    "Exposed GitHub tokens can lead to unauthorized repository access".to_string(),
-                );
-                f.remediation = Some("Revoke the GitHub token in account settings".to_string());
-                f.confidence = Confidence::Confirmed;
-                findings.push(f);
-            }
+        if let Ok(re) = Regex::new(r"ghp_[A-Za-z0-9]{36}")
+            && re.is_match(content)
+        {
+            let mut f = Finding::new(
+                "SEC-002".to_string(),
+                "GitHub Personal Access Token detected".to_string(),
+                FindingCategory::ExposedSecret,
+                Severity::Critical,
+                "GitHub PAT found in content".to_string(),
+                "Exposed GitHub tokens can lead to unauthorized repository access".to_string(),
+            );
+            f.remediation = Some("Revoke the GitHub token in account settings".to_string());
+            f.confidence = Confidence::Confirmed;
+            findings.push(f);
         }
 
         // Private key pattern
-        if let Ok(re) = Regex::new(r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----") {
-            if re.is_match(content) {
-                let mut f = Finding::new(
-                    "SEC-003".to_string(),
-                    "Private key material detected".to_string(),
-                    FindingCategory::ExposedSecret,
-                    Severity::Critical,
-                    "Private key found in content".to_string(),
-                    "Exposed private keys can be used for unauthorized access".to_string(),
-                );
-                f.remediation = Some("Rotate the private key and revoke access".to_string());
-                f.confidence = Confidence::Confirmed;
-                findings.push(f);
-            }
+        if let Ok(re) = Regex::new(r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----")
+            && re.is_match(content)
+        {
+            let mut f = Finding::new(
+                "SEC-003".to_string(),
+                "Private key material detected".to_string(),
+                FindingCategory::ExposedSecret,
+                Severity::Critical,
+                "Private key found in content".to_string(),
+                "Exposed private keys can be used for unauthorized access".to_string(),
+            );
+            f.remediation = Some("Rotate the private key and revoke access".to_string());
+            f.confidence = Confidence::Confirmed;
+            findings.push(f);
         }
 
         // High-entropy base64 blobs (Shannon entropy >= 4.5)
         for line in content.lines() {
-            if line.len() >= 40 && is_base64_like(line) {
-                if shannon_entropy(line) >= 4.5 {
-                    let mut f = Finding::new(
-                        "SEC-004".to_string(),
-                        "High-entropy secret candidate".to_string(),
-                        FindingCategory::ExposedSecret,
-                        Severity::High,
-                        "Potential secret detected via entropy analysis".to_string(),
-                        "String exhibits high entropy and may be a secret".to_string(),
-                    );
-                    f.remediation = Some("Review and remove if this is sensitive data".to_string());
-                    f.confidence = Confidence::Medium;
-                    findings.push(f);
-                    break; // Only report once per content
-                }
+            if line.len() >= 40 && is_base64_like(line) && shannon_entropy(line) >= 4.5 {
+                let mut f = Finding::new(
+                    "SEC-004".to_string(),
+                    "High-entropy secret candidate".to_string(),
+                    FindingCategory::ExposedSecret,
+                    Severity::High,
+                    "Potential secret detected via entropy analysis".to_string(),
+                    "String exhibits high entropy and may be a secret".to_string(),
+                );
+                f.remediation = Some("Review and remove if this is sensitive data".to_string());
+                f.confidence = Confidence::Medium;
+                findings.push(f);
+                break; // Only report once per content
             }
         }
 
@@ -89,10 +87,10 @@ impl SecretScanner {
 }
 
 fn is_base64_like(s: &str) -> bool {
-    s.chars().all(|c| {
-        (c >= 'A' && c <= 'Z')
-            || (c >= 'a' && c <= 'z')
-            || (c >= '0' && c <= '9')
+    s.chars().all(|c: char| {
+        ('A'..='Z').contains(&c)
+            || ('a'..='z').contains(&c)
+            || c.is_ascii_digit()
             || c == '+'
             || c == '/'
             || c == '='

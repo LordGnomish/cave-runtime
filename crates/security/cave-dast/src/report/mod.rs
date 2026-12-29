@@ -36,7 +36,7 @@ code{background:#eee;padding:.1rem .3rem;border-radius:.2rem}\
 </style>\n",
     );
     s.push_str("</head>\n<body>\n");
-    s.push_str(&format!("<h1>cave-dast report</h1>\n"));
+    s.push_str("<h1>cave-dast report</h1>\n");
     s.push_str(&format!(
         "<p><strong>Target:</strong> <code>{}</code></p>\n",
         html_escape(target)

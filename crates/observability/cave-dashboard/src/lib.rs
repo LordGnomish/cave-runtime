@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn test_dashboard_in_folder() {
         let store = DashboardStore::new();
-        let folder = store
+        let _folder = store
             .create_folder(1, Some("infra"), "Infrastructure", None)
             .unwrap();
         let db = Dashboard::new(0, 1, "Infra Dashboard");

@@ -56,18 +56,13 @@ impl NodeSelector {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AllocationMode {
     /// Single allocation immediately when claim is created.
     Immediate,
     /// Wait for first consumer (default) — allocation deferred until a pod refs the claim.
+    #[default]
     WaitForFirstConsumer,
-}
-
-impl Default for AllocationMode {
-    fn default() -> Self {
-        Self::WaitForFirstConsumer
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

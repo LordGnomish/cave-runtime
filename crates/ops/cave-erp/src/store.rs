@@ -124,7 +124,7 @@ impl Default for ErpStore {
 
         // Seed default company (synchronously via Arc construction)
         let company_id = Uuid::new_v4();
-        let company = Company {
+        let _company = Company {
             id: company_id,
             name: "Default Company".to_string(),
             legal_name: Some("Default Company Inc.".to_string()),
@@ -142,7 +142,7 @@ impl Default for ErpStore {
         };
 
         // Seed currencies (synchronously)
-        let currencies = vec![
+        let _currencies = [
             (
                 "EUR".to_string(),
                 Currency {
@@ -173,7 +173,7 @@ impl Default for ErpStore {
         ];
 
         // Seed CRM stages
-        let crm_stages = vec![
+        let _crm_stages = [
             CrmStage {
                 id: Uuid::new_v4(),
                 name: "New".to_string(),
@@ -217,7 +217,7 @@ impl Default for ErpStore {
         ];
 
         // Seed recruitment stages
-        let recruit_stages = vec![
+        let _recruit_stages = [
             RecruitmentStage {
                 id: Uuid::new_v4(),
                 name: "Applied".to_string(),

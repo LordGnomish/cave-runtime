@@ -41,7 +41,7 @@ pub fn get(
         .ok_or_else(|| LiteLlmViewError::KeyNotFound(key_id.into()))
 }
 
-pub fn over_budget<'a>(rows: &'a [LiteLlmApiKey]) -> Vec<&'a LiteLlmApiKey> {
+pub fn over_budget(rows: &[LiteLlmApiKey]) -> Vec<&LiteLlmApiKey> {
     rows.iter()
         .filter(|k| match k.max_budget_usd_cents {
             Some(max) => k.spent_usd_cents >= max,
@@ -50,7 +50,7 @@ pub fn over_budget<'a>(rows: &'a [LiteLlmApiKey]) -> Vec<&'a LiteLlmApiKey> {
         .collect()
 }
 
-pub fn near_budget<'a>(rows: &'a [LiteLlmApiKey], threshold_pct: u8) -> Vec<&'a LiteLlmApiKey> {
+pub fn near_budget(rows: &[LiteLlmApiKey], threshold_pct: u8) -> Vec<&LiteLlmApiKey> {
     rows.iter()
         .filter(|k| match k.max_budget_usd_cents {
             Some(max) if max > 0 => {

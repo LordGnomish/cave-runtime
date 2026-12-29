@@ -92,7 +92,7 @@ const TENANT_RELEVANT_MODULES: &[&str] = &[
 ];
 
 fn is_tenant_relevant(module: &str) -> bool {
-    TENANT_RELEVANT_MODULES.iter().any(|m| *m == module)
+    TENANT_RELEVANT_MODULES.contains(&module)
 }
 
 fn severity_class(s: Severity) -> &'static str {
@@ -300,10 +300,10 @@ pub fn build_parity_index_at(workspace_root: &Path) -> ParityIndex {
     let found = scan_workspace(workspace_root);
     let mut reports = HashMap::new();
     for d in found.reports {
-        if let Some(crate_dir) = d.manifest_path.parent() {
-            if let Some(name) = crate_dir.file_name().and_then(|s| s.to_str()) {
-                reports.insert(name.to_string(), d.report.clone());
-            }
+        if let Some(crate_dir) = d.manifest_path.parent()
+            && let Some(name) = crate_dir.file_name().and_then(|s| s.to_str())
+        {
+            reports.insert(name.to_string(), d.report.clone());
         }
         reports.entry(d.report.module.clone()).or_insert(d.report);
     }

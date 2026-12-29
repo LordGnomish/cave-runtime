@@ -56,12 +56,11 @@ impl ChunkStore {
                 && chunk.tenant == tenant
                 && chunk.max_ts >= start_ns
                 && chunk.min_ts <= end_ns
+                && let Ok(entries) = decode_chunk(chunk)
             {
-                if let Ok(entries) = decode_chunk(chunk) {
-                    for e in entries {
-                        if e.ts >= start_ns && e.ts <= end_ns {
-                            out.push(e);
-                        }
+                for e in entries {
+                    if e.ts >= start_ns && e.ts <= end_ns {
+                        out.push(e);
                     }
                 }
             }

@@ -435,7 +435,7 @@ mod tests {
 
     #[test]
     fn profile_from_annotations_resolves_per_container() {
-        let ann = vec![
+        let ann = [
             (
                 "container.apparmor.security.beta.kubernetes.io/web",
                 "runtime/default",
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn profile_from_annotations_propagates_parse_error() {
-        let ann = vec![(
+        let ann = [(
             "container.apparmor.security.beta.kubernetes.io/web",
             "garbage",
         )];

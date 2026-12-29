@@ -515,10 +515,10 @@ fn add(list: &mut Vec<Value>, new: Object) {
 /// One value of a list is the primary one at most (RFC 7643 section 2.4).
 fn only_primary(list: &mut [Value], only: Option<usize>) {
     for (at, one) in list.iter_mut().enumerate() {
-        if let Some(primary) = one.get_mut("primary").filter(|_| Some(at) != only) {
-            if primary.as_bool() == Some(true) {
-                *primary = false.into();
-            }
+        if let Some(primary) = one.get_mut("primary").filter(|_| Some(at) != only)
+            && primary.as_bool() == Some(true)
+        {
+            *primary = false.into();
         }
     }
 }

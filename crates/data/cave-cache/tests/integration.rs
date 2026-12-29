@@ -643,7 +643,7 @@ fn test_pfadd_pfcount() {
     assert_eq!(r, int(1)); // changed
     let count = hyperloglog::cmd_pfcount(&args(&["PFCOUNT", "hll"]), &mut db).unwrap();
     if let Resp::Integer(n) = count {
-        assert!(n >= 4 && n <= 6); // approximate, within 10% of 5
+        assert!((4..=6).contains(&n)); // approximate, within 10% of 5
     }
 }
 
@@ -655,7 +655,7 @@ fn test_pfmerge() {
     hyperloglog::cmd_pfmerge(&args(&["PFMERGE", "out", "h1", "h2"]), &mut db).unwrap();
     let count = hyperloglog::cmd_pfcount(&args(&["PFCOUNT", "out"]), &mut db).unwrap();
     if let Resp::Integer(n) = count {
-        assert!(n >= 4 && n <= 8); // approximate count of 6 unique elements
+        assert!((4..=8).contains(&n)); // approximate count of 6 unique elements
     }
 }
 
@@ -747,10 +747,9 @@ fn test_scan() {
     // SCAN 0 COUNT 100 should return all keys
     if let Resp::Array(Some(items)) =
         keys::cmd_scan(&args(&["SCAN", "0", "COUNT", "100"]), &mut db).unwrap()
+        && let Resp::Array(Some(ks)) = &items[1]
     {
-        if let Resp::Array(Some(ks)) = &items[1] {
-            assert_eq!(ks.len(), 20);
-        }
+        assert_eq!(ks.len(), 20);
     }
 }
 
@@ -819,17 +818,15 @@ fn test_geoadd_geopos() {
     assert_eq!(r, int(2));
     if let Resp::Array(Some(positions)) =
         geo::cmd_geopos(&args(&["GEOPOS", "cities", "Palermo"]), &mut db).unwrap()
+        && let Resp::Array(Some(coords)) = &positions[0]
     {
-        if let Resp::Array(Some(coords)) = &positions[0] {
-            // coords[0] ≈ 13.361389, coords[1] ≈ 38.115556
-            if let (Resp::BulkString(Some(lon)), Resp::BulkString(Some(lat))) =
-                (&coords[0], &coords[1])
-            {
-                let lon: f64 = std::str::from_utf8(lon).unwrap().parse().unwrap();
-                let lat: f64 = std::str::from_utf8(lat).unwrap().parse().unwrap();
-                assert!((lon - 13.361389).abs() < 0.001);
-                assert!((lat - 38.115556).abs() < 0.001);
-            }
+        // coords[0] ≈ 13.361389, coords[1] ≈ 38.115556
+        if let (Resp::BulkString(Some(lon)), Resp::BulkString(Some(lat))) = (&coords[0], &coords[1])
+        {
+            let lon: f64 = std::str::from_utf8(lon).unwrap().parse().unwrap();
+            let lat: f64 = std::str::from_utf8(lat).unwrap().parse().unwrap();
+            assert!((lon - 13.361389).abs() < 0.001);
+            assert!((lat - 38.115556).abs() < 0.001);
         }
     }
 }

@@ -20,7 +20,7 @@ pub struct RulePackSpec {
     pub rules: Vec<RuleSpec>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct RuleSpec {
     pub id: String,
     pub description: String,
@@ -125,21 +125,6 @@ fn parse_pack_spec(toml_src: &str) -> Result<RulePackSpec, RulePackError> {
     Ok(RulePackSpec { rules })
 }
 
-impl Default for RuleSpec {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            description: String::new(),
-            regex: String::new(),
-            keywords: Vec::new(),
-            path: None,
-            entropy: None,
-            entropy_group: None,
-            disabled: false,
-        }
-    }
-}
-
 fn strip_quotes(s: &str) -> String {
     let trimmed = s.trim();
     if (trimmed.starts_with('"') && trimmed.ends_with('"'))
@@ -181,7 +166,7 @@ fn spec_to_rules(spec: RulePackSpec) -> Result<Vec<Rule>, RulePackError> {
             }
         })?;
         if !r.keywords.is_empty() {
-            rule = rule.with_keywords(r.keywords.into_iter());
+            rule = rule.with_keywords(r.keywords);
         }
         if let Some(p) = r.path {
             rule = rule

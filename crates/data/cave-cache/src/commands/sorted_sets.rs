@@ -63,7 +63,7 @@ pub fn cmd_zadd(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
         }
     }
 
-    if (args.len() - i) % 2 != 0 {
+    if !(args.len() - i).is_multiple_of(2) {
         return Err(CacheError::Syntax);
     }
 
@@ -218,7 +218,7 @@ fn zrank_impl(args: &[Vec<u8>], db: &mut Db, rev: bool) -> CacheResult<Resp> {
     if args.len() < 3 {
         return Err(CacheError::wrong_arity(cmd));
     }
-    let withscore = args.len() == 4 && args[3].to_ascii_uppercase() == b"WITHSCORE";
+    let withscore = args.len() == 4 && args[3].eq_ignore_ascii_case(b"WITHSCORE");
 
     match db.get_typed(&args[1], "zset")? {
         Some(e) => match &e.value {
@@ -382,8 +382,8 @@ fn bzpop_impl(args: &[Vec<u8>], db: &mut Db, max: bool) -> CacheResult<Resp> {
     let keys = &args[1..args.len() - 1];
 
     for key in keys {
-        match db.get_typed_mut(key, "zset")? {
-            Some(entry) => match &mut entry.value {
+        if let Some(entry) = db.get_typed_mut(key, "zset")? {
+            match &mut entry.value {
                 Value::ZSet(zset) => {
                     let popped = if max { zset.pop_max() } else { zset.pop_min() };
                     if let Some((member, score)) = popped {
@@ -399,8 +399,7 @@ fn bzpop_impl(args: &[Vec<u8>], db: &mut Db, max: bool) -> CacheResult<Resp> {
                     }
                 }
                 _ => unreachable!(),
-            },
-            None => {}
+            }
         }
     }
     // Would block — return nil (server handles timeout)
@@ -513,10 +512,10 @@ fn apply_limit(
         let off = (off as usize).min(v.len());
         v.drain(..off);
     }
-    if let Some(cnt) = count {
-        if cnt >= 0 {
-            v.truncate(cnt as usize);
-        }
+    if let Some(cnt) = count
+        && cnt >= 0
+    {
+        v.truncate(cnt as usize);
     }
     v
 }
@@ -527,7 +526,7 @@ pub fn cmd_zrevrange(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     if args.len() < 4 {
         return Err(CacheError::wrong_arity("zrevrange"));
     }
-    let withscores = args.len() > 4 && args[4].to_ascii_uppercase() == b"WITHSCORES";
+    let withscores = args.len() > 4 && args[4].eq_ignore_ascii_case(b"WITHSCORES");
     let start = bytes_to_i64(&args[2]).ok_or(CacheError::NotInteger)?;
     let stop = bytes_to_i64(&args[3]).ok_or(CacheError::NotInteger)?;
 
@@ -770,7 +769,7 @@ fn zagg_store(args: &[Vec<u8>], db: &mut Db, cmd: &str, mode: AggMode) -> CacheR
 
     // Parse WEIGHTS and AGGREGATE
     let mut weights: Vec<f64> = vec![1.0; numkeys];
-    let agg_fn = |a: f64, b: f64| a + b; // default SUM
+    let _agg_fn = |a: f64, b: f64| a + b; // default SUM
     let mut i = 0;
     while i < rest.len() {
         match rest[i].to_ascii_uppercase().as_slice() {
@@ -878,7 +877,7 @@ pub fn cmd_zrandmember(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     } else {
         None
     };
-    let withscores = args.len() >= 4 && args[3].to_ascii_uppercase() == b"WITHSCORES";
+    let withscores = args.len() >= 4 && args[3].eq_ignore_ascii_case(b"WITHSCORES");
 
     match db.get_typed(&args[1], "zset")? {
         Some(e) => match &e.value {

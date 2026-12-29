@@ -194,7 +194,7 @@ fn scan_inputs_without_label(html: &str) -> Vec<A11yIssue> {
             let lookback = &html[lookback_start..abs_start];
             let in_label = lookback
                 .rfind("<label")
-                .map_or(false, |li| lookback[li..].find("</label>").is_none());
+                .is_some_and(|li| lookback[li..].find("</label>").is_none());
 
             if !has_aria && !has_placeholder && !in_label {
                 out.push(A11yIssue {

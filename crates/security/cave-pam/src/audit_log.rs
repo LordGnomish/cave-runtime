@@ -125,25 +125,25 @@ impl AuditLog {
         let mut result: Vec<AuditRecord> = records
             .iter()
             .filter(|r| {
-                if let Some(actor) = &q.actor_id {
-                    if &r.actor_id != actor {
-                        return false;
-                    }
+                if let Some(actor) = &q.actor_id
+                    && &r.actor_id != actor
+                {
+                    return false;
                 }
-                if let Some(kind) = &q.kind_filter {
-                    if &r.kind != kind {
-                        return false;
-                    }
+                if let Some(kind) = &q.kind_filter
+                    && &r.kind != kind
+                {
+                    return false;
                 }
-                if let Some(since) = q.since {
-                    if r.recorded_at < since {
-                        return false;
-                    }
+                if let Some(since) = q.since
+                    && r.recorded_at < since
+                {
+                    return false;
                 }
-                if let Some(until) = q.until {
-                    if r.recorded_at >= until {
-                        return false;
-                    }
+                if let Some(until) = q.until
+                    && r.recorded_at >= until
+                {
+                    return false;
                 }
                 true
             })

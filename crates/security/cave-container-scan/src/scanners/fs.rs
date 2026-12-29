@@ -13,23 +13,23 @@ impl FsScanner {
         let mut findings = vec![];
 
         // Check for vulnerable requests version
-        if let Ok(re) = Regex::new(r"requests\s*[<>]=?\s*2\.(3[01]|[12]\d|0-9)") {
-            if re.is_match(content) {
-                let mut f = Finding::new(
-                    "RQ-001".to_string(),
-                    "Vulnerable requests package version".to_string(),
-                    FindingCategory::KnownVulnerability,
-                    Severity::High,
-                    "requirements.txt contains vulnerable requests version".to_string(),
-                    "Requests < 2.31.0 has a security vulnerability".to_string(),
-                );
-                f.cves = vec!["CVE-2024-XXXX".to_string()];
-                f.location.file = Some("requirements.txt".to_string());
-                f.location.package = Some("requests".to_string());
-                f.remediation = Some("Upgrade to requests >= 2.31.0".to_string());
-                f.confidence = Confidence::High;
-                findings.push(f);
-            }
+        if let Ok(re) = Regex::new(r"requests\s*[<>]=?\s*2\.(3[01]|[12]\d|0-9)")
+            && re.is_match(content)
+        {
+            let mut f = Finding::new(
+                "RQ-001".to_string(),
+                "Vulnerable requests package version".to_string(),
+                FindingCategory::KnownVulnerability,
+                Severity::High,
+                "requirements.txt contains vulnerable requests version".to_string(),
+                "Requests < 2.31.0 has a security vulnerability".to_string(),
+            );
+            f.cves = vec!["CVE-2024-XXXX".to_string()];
+            f.location.file = Some("requirements.txt".to_string());
+            f.location.package = Some("requests".to_string());
+            f.remediation = Some("Upgrade to requests >= 2.31.0".to_string());
+            f.confidence = Confidence::High;
+            findings.push(f);
         }
 
         findings

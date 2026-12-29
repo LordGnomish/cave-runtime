@@ -95,10 +95,10 @@ pub fn decide(
     if elapsed < 0 {
         return SchedulingDecision::Wait;
     }
-    if let Some(deadline) = spec.starting_deadline_sec {
-        if elapsed > deadline as i64 {
-            return SchedulingDecision::StaleMissed;
-        }
+    if let Some(deadline) = spec.starting_deadline_sec
+        && elapsed > deadline as i64
+    {
+        return SchedulingDecision::StaleMissed;
     }
     if active_jobs > 0 {
         return match spec.concurrency_policy {

@@ -203,7 +203,7 @@ mod tests {
         let f1 = fin(FindingSeverity::Low, "x", 1);
         let mut f2 = fin(FindingSeverity::Low, "y", 1);
         f2.state.active = false;
-        let s = executive_summary(None, None, &vec![f1, f2], &SlaConfiguration::default());
+        let s = executive_summary(None, None, &[f1, f2], &SlaConfiguration::default());
         assert_eq!(s.active_findings, 1);
         assert_eq!(s.total_findings, 2);
     }

@@ -265,7 +265,7 @@ mod tests {
         reg.update_health("ns", "s", "1.2.3.4", 80, HealthStatus::Healthy);
         let eps = reg.resolve("ns/s");
         // Unknown is not Unhealthy — both Unknown and Healthy are "healthy" in resolve()
-        assert!(eps.len() >= 1);
+        assert!(!eps.is_empty());
     }
 
     #[test]

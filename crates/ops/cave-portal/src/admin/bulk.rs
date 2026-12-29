@@ -118,6 +118,12 @@ pub struct FixedExecutor {
     pub failures: std::collections::HashSet<String>,
 }
 
+impl Default for FixedExecutor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FixedExecutor {
     pub fn new() -> Self {
         Self {

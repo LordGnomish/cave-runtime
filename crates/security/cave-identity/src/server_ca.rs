@@ -347,7 +347,7 @@ mod tests {
         assert_ne!(cur.key.key_id, first.key.key_id);
         let b = ca.trust_bundle();
         // Within overlap, both keys remain.
-        assert!(b.jwt_authorities.len() >= 1);
+        assert!(!b.jwt_authorities.is_empty());
     }
 
     #[test]

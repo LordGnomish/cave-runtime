@@ -210,10 +210,10 @@ pub fn parse_log(stdout: &str) -> Vec<CommitRecord> {
     for line in stdout.lines() {
         if let Some(rest) = line.strip_prefix("CAVE_COMMIT|") {
             // Flush previous
-            if let Some(p) = current.take() {
-                if let Some(c) = p.finish() {
-                    out.push(c);
-                }
+            if let Some(p) = current.take()
+                && let Some(c) = p.finish()
+            {
+                out.push(c);
             }
             // Header format after the CAVE_COMMIT| prefix is:
             //   <sha>|<author-iso>|<author-name>|<author-email>|<subject>
@@ -247,22 +247,22 @@ pub fn parse_log(stdout: &str) -> Vec<CommitRecord> {
                 let a = it.next();
                 let r = it.next();
                 let p = it.next();
-                if let (Some(a), Some(r), Some(p)) = (a, r, p) {
-                    if !p.is_empty() {
-                        let added: u64 = a.parse().unwrap_or(0);
-                        let removed: u64 = r.parse().unwrap_or(0);
-                        c.stats.push((added, removed, p.to_string()));
-                    }
+                if let (Some(a), Some(r), Some(p)) = (a, r, p)
+                    && !p.is_empty()
+                {
+                    let added: u64 = a.parse().unwrap_or(0);
+                    let removed: u64 = r.parse().unwrap_or(0);
+                    c.stats.push((added, removed, p.to_string()));
                 }
             } else {
                 c.body_lines.push(line.to_string());
             }
         }
     }
-    if let Some(p) = current.take() {
-        if let Some(c) = p.finish() {
-            out.push(c);
-        }
+    if let Some(p) = current.take()
+        && let Some(c) = p.finish()
+    {
+        out.push(c);
     }
     out
 }
@@ -290,12 +290,11 @@ impl PartialCommit {
         for (a, r, p) in &self.stats {
             added += a;
             removed += r;
-            if let Some(rest) = p.strip_prefix("crates/") {
-                if let Some(c) = rest.split('/').next() {
-                    if !c.is_empty() {
-                        crates_touched.insert(c.to_string());
-                    }
-                }
+            if let Some(rest) = p.strip_prefix("crates/")
+                && let Some(c) = rest.split('/').next()
+                && !c.is_empty()
+            {
+                crates_touched.insert(c.to_string());
             }
         }
         Some(CommitRecord {

@@ -113,8 +113,8 @@ pub fn filter_events<'a>(
     user: Option<&str>,
 ) -> Vec<&'a EventRow> {
     rows.iter()
-        .filter(|e| kind.map_or(true, |k| e.kind == k))
-        .filter(|e| user.map_or(true, |u| e.user.contains(u)))
+        .filter(|e| kind.is_none_or(|k| e.kind == k))
+        .filter(|e| user.is_none_or(|u| e.user.contains(u)))
         .collect()
 }
 

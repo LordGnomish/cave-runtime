@@ -60,10 +60,10 @@ pub fn old_owner<K: Kind>(d: &Delta<Pod>, old: &Pod, to: &WorkQueue<String>) {
         owner_key::<K>(&old.metadata),
         owner_key::<K>(&d.object().metadata),
     );
-    if a != b {
-        if let Some(k) = a {
-            to.add(k);
-        }
+    if a != b
+        && let Some(k) = a
+    {
+        to.add(k);
     }
 }
 
@@ -145,10 +145,10 @@ async fn sync(ctx: &Ctx, k: &str, q: &WorkQueue<String>) -> Result {
     if let Some(e) = failed {
         return Err(e);
     }
-    if status.ready_replicas != status.available_replicas {
-        if let Some(d) = next_available(pods.iter().map(|p| &**p), min_ready) {
-            q.add_after(k.to_string(), d);
-        }
+    if status.ready_replicas != status.available_replicas
+        && let Some(d) = next_available(pods.iter().map(|p| &**p), min_ready)
+    {
+        q.add_after(k.to_string(), d);
     }
     Ok(())
 }

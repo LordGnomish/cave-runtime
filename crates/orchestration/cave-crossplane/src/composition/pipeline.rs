@@ -122,20 +122,20 @@ pub fn dispatch_builtin(
             if !ctx.is_object() {
                 ctx = serde_json::Value::Object(serde_json::Map::new());
             }
-            if let Some(input_obj) = req.input.as_object() {
-                if let Some(ctx_obj) = ctx.as_object_mut() {
-                    for (k, v) in input_obj {
-                        if k != "template" && k != "context" {
-                            ctx_obj.insert(k.clone(), v.clone());
-                        }
+            if let Some(input_obj) = req.input.as_object()
+                && let Some(ctx_obj) = ctx.as_object_mut()
+            {
+                for (k, v) in input_obj {
+                    if k != "template" && k != "context" {
+                        ctx_obj.insert(k.clone(), v.clone());
                     }
                 }
             }
-            if let Some(explicit) = req.input.get("context") {
-                if let (Some(c), Some(o)) = (explicit.as_object(), ctx.as_object_mut()) {
-                    for (k, v) in c {
-                        o.insert(k.clone(), v.clone());
-                    }
+            if let Some(explicit) = req.input.get("context")
+                && let (Some(c), Some(o)) = (explicit.as_object(), ctx.as_object_mut())
+            {
+                for (k, v) in c {
+                    o.insert(k.clone(), v.clone());
                 }
             }
             let rendered = crate::function::go_template::render_go_template(tmpl, &ctx)

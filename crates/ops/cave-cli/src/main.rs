@@ -3157,9 +3157,7 @@ mod artifacts_parse_tests {
             _ => panic!("wrong variant"),
         }
         // Missing --name must be a parse error.
-        assert!(
-            Cli::try_parse_from(&["cavectl", "artifacts", "harbor", "project-create"]).is_err()
-        );
+        assert!(Cli::try_parse_from(["cavectl", "artifacts", "harbor", "project-create"]).is_err());
     }
 
     #[test]
@@ -3900,7 +3898,7 @@ mod vulns_parse_tests {
             }
             _ => panic!("wrong variant"),
         }
-        assert!(Cli::try_parse_from(&["cavectl", "vulns", "finding", "get"]).is_err());
+        assert!(Cli::try_parse_from(["cavectl", "vulns", "finding", "get"]).is_err());
     }
 
     #[test]
@@ -3946,7 +3944,7 @@ mod vulns_parse_tests {
             _ => panic!("wrong variant"),
         }
         assert!(
-            Cli::try_parse_from(&["cavectl", "vulns", "import-scan", "--scan-type", "SARIF"])
+            Cli::try_parse_from(["cavectl", "vulns", "import-scan", "--scan-type", "SARIF"])
                 .is_err()
         );
     }

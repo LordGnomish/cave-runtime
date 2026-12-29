@@ -114,10 +114,10 @@ impl DpopProof {
         if raw.get("crit").is_some() {
             return Err(DpopProofError::CriticalHeader);
         }
-        if let Some(jwk) = raw.get("jwk") {
-            if PRIVATE_MEMBERS.iter().any(|name| jwk.get(name).is_some()) {
-                return Err(DpopProofError::PrivateKey);
-            }
+        if let Some(jwk) = raw.get("jwk")
+            && PRIVATE_MEMBERS.iter().any(|name| jwk.get(name).is_some())
+        {
+            return Err(DpopProofError::PrivateKey);
         }
 
         let header: DpopHeader =

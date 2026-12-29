@@ -167,14 +167,14 @@ fn no_stub_macros_in_src() {
     let root: PathBuf = [env!("CARGO_MANIFEST_DIR"), "src"].iter().collect();
     let mut offenders = Vec::new();
     walk(&root, &mut |p| {
-        if p.extension().map(|e| e == "rs").unwrap_or(false) {
-            if let Ok(s) = fs::read_to_string(p) {
-                for (i, line) in s.lines().enumerate() {
-                    // Strip line comments to skip the `// TODO:` style notes.
-                    let code = line.split("//").next().unwrap_or("");
-                    if code.contains("unimplemented!(") || code.contains("todo!(") {
-                        offenders.push(format!("{}:{}", p.display(), i + 1));
-                    }
+        if p.extension().map(|e| e == "rs").unwrap_or(false)
+            && let Ok(s) = fs::read_to_string(p)
+        {
+            for (i, line) in s.lines().enumerate() {
+                // Strip line comments to skip the `// TODO:` style notes.
+                let code = line.split("//").next().unwrap_or("");
+                if code.contains("unimplemented!(") || code.contains("todo!(") {
+                    offenders.push(format!("{}:{}", p.display(), i + 1));
                 }
             }
         }

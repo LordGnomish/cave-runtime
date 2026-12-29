@@ -149,7 +149,7 @@ pub async fn read_role(
     let role = store
         .roles
         .get(&role_name)
-        .ok_or_else(|| VaultError::RoleNotFound(role_name))?;
+        .ok_or(VaultError::RoleNotFound(role_name))?;
     Ok(VaultResponse::new().with_data(serde_json::to_value(role).unwrap_or_default()))
 }
 
@@ -188,7 +188,7 @@ pub async fn read_role_id(
     let role = store
         .roles
         .get(&role_name)
-        .ok_or_else(|| VaultError::RoleNotFound(role_name))?;
+        .ok_or(VaultError::RoleNotFound(role_name))?;
     Ok(VaultResponse::new().with_data(json!({ "role_id": role.role_id })))
 }
 
@@ -208,7 +208,7 @@ pub async fn update_role_id(
     let role = store
         .roles
         .get_mut(&role_name)
-        .ok_or_else(|| VaultError::RoleNotFound(role_name))?;
+        .ok_or(VaultError::RoleNotFound(role_name))?;
     // A role can do without a secret id. Then this is all that a login needs.
     may_give(&state, &headers, &role.token_policies).await?;
     role.role_id = body.role_id;

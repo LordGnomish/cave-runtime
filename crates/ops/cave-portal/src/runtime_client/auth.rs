@@ -932,7 +932,7 @@ impl AuthClient for AuthMockClient {
             .filter(|e| kinds.is_empty() || kinds.iter().any(|k| *k == e.kind))
             .cloned()
             .collect();
-        v.sort_by(|a, b| a.time.cmp(&b.time));
+        v.sort_by_key(|a| a.time);
         Ok(v)
     }
 
@@ -945,7 +945,7 @@ impl AuthClient for AuthMockClient {
             .filter(|s| s.realm == realm)
             .cloned()
             .collect();
-        v.sort_by(|a, b| a.start.cmp(&b.start));
+        v.sort_by_key(|a| a.start);
         Ok(v)
     }
     async fn delete_session(&self, realm: &str, id: &str) -> Result<(), ClientError> {
@@ -998,7 +998,7 @@ impl AuthClient for AuthMockClient {
             .filter(|s| s.realm == realm && s.username == username)
             .cloned()
             .collect();
-        v.sort_by(|a, b| a.start.cmp(&b.start));
+        v.sort_by_key(|a| a.start);
         Ok(v)
     }
     async fn list_account_credentials(
@@ -1544,10 +1544,10 @@ impl AuthClient for AuthApiClient {
                     if line.is_empty() {
                         continue;
                     }
-                    if let Ok(evt) = serde_json::from_str::<EventPayload>(&line) {
-                        if tx.send(evt).await.is_err() {
-                            return;
-                        }
+                    if let Ok(evt) = serde_json::from_str::<EventPayload>(&line)
+                        && tx.send(evt).await.is_err()
+                    {
+                        return;
                     }
                 }
             }

@@ -257,61 +257,62 @@ impl GovernanceEngine {
             match (&rule.selector, &rule.condition) {
                 (RuleSelector::Global, RuleCondition::MustExist) => {
                     // Check for info.title
-                    if rule.id == "openapi-info-title" {
-                        if openapi.get("info").and_then(|i| i.get("title")).is_none() {
-                            findings.push(Finding {
-                                rule_id: rule.id.clone(),
-                                rule_name: rule.name.clone(),
-                                severity: rule.severity,
-                                message: rule.message.clone(),
-                                location: "info.title".to_string(),
-                            });
-                        }
+                    if rule.id == "openapi-info-title"
+                        && openapi.get("info").and_then(|i| i.get("title")).is_none()
+                    {
+                        findings.push(Finding {
+                            rule_id: rule.id.clone(),
+                            rule_name: rule.name.clone(),
+                            severity: rule.severity,
+                            message: rule.message.clone(),
+                            location: "info.title".to_string(),
+                        });
                     }
                     // Check for info.version
-                    if rule.id == "openapi-info-version" {
-                        if openapi.get("info").and_then(|i| i.get("version")).is_none() {
-                            findings.push(Finding {
-                                rule_id: rule.id.clone(),
-                                rule_name: rule.name.clone(),
-                                severity: rule.severity,
-                                message: rule.message.clone(),
-                                location: "info.version".to_string(),
-                            });
-                        }
+                    if rule.id == "openapi-info-version"
+                        && openapi.get("info").and_then(|i| i.get("version")).is_none()
+                    {
+                        findings.push(Finding {
+                            rule_id: rule.id.clone(),
+                            rule_name: rule.name.clone(),
+                            severity: rule.severity,
+                            message: rule.message.clone(),
+                            location: "info.version".to_string(),
+                        });
                     }
                 }
                 (RuleSelector::OperationMethod(_), _) => {
                     // Stub: in production, iterate paths/operations
                     // For test purposes, check if paths exist
-                    if let Some(paths) = openapi.get("paths").and_then(|p| p.as_object()) {
-                        if paths.is_empty() && rule.id == "operation-id-unique" {
-                            findings.push(Finding {
-                                rule_id: rule.id.clone(),
-                                rule_name: rule.name.clone(),
-                                severity: rule.severity,
-                                message: rule.message.clone(),
-                                location: "paths".to_string(),
-                            });
-                        }
+                    if let Some(paths) = openapi.get("paths").and_then(|p| p.as_object())
+                        && paths.is_empty()
+                        && rule.id == "operation-id-unique"
+                    {
+                        findings.push(Finding {
+                            rule_id: rule.id.clone(),
+                            rule_name: rule.name.clone(),
+                            severity: rule.severity,
+                            message: rule.message.clone(),
+                            location: "paths".to_string(),
+                        });
                     }
                 }
                 (RuleSelector::PathPattern(_), RuleCondition::MustMatchRegex(regex_str)) => {
                     // Check path naming convention
-                    if rule.id == "paths-kebab-case" {
-                        if let Some(paths) = openapi.get("paths").and_then(|p| p.as_object()) {
-                            let regex = regex::Regex::new(regex_str)
-                                .unwrap_or_else(|_| regex::Regex::new("^.*$").unwrap());
-                            for path in paths.keys() {
-                                if !regex.is_match(path) {
-                                    findings.push(Finding {
-                                        rule_id: rule.id.clone(),
-                                        rule_name: rule.name.clone(),
-                                        severity: rule.severity,
-                                        message: rule.message.clone(),
-                                        location: format!("paths.{}", path),
-                                    });
-                                }
+                    if rule.id == "paths-kebab-case"
+                        && let Some(paths) = openapi.get("paths").and_then(|p| p.as_object())
+                    {
+                        let regex = regex::Regex::new(regex_str)
+                            .unwrap_or_else(|_| regex::Regex::new("^.*$").unwrap());
+                        for path in paths.keys() {
+                            if !regex.is_match(path) {
+                                findings.push(Finding {
+                                    rule_id: rule.id.clone(),
+                                    rule_name: rule.name.clone(),
+                                    severity: rule.severity,
+                                    message: rule.message.clone(),
+                                    location: format!("paths.{}", path),
+                                });
                             }
                         }
                     }

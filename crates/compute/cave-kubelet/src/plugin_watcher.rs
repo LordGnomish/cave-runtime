@@ -107,7 +107,7 @@ impl PluginWatcher {
                 plugin: plugin.to_vec(),
             });
         }
-        common.sort_by(|a, b| version_rank(a).cmp(&version_rank(b)));
+        common.sort_by_key(|a| version_rank(a));
         Ok(common.last().unwrap().to_string())
     }
 

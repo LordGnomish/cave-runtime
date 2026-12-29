@@ -76,7 +76,7 @@ pub fn sla_deadline(v: &Vulnerability) -> Option<DateTime<Utc>> {
 }
 
 pub fn is_sla_breached(v: &Vulnerability, now: DateTime<Utc>) -> bool {
-    sla_deadline(v).map_or(false, |d| now > d)
+    sla_deadline(v).is_some_and(|d| now > d)
 }
 
 #[cfg(test)]

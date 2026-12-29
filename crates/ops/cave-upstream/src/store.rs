@@ -40,8 +40,8 @@ impl UpstreamStore {
 
     pub fn update_service(&self, id: Uuid, updated: UpstreamService) -> Option<UpstreamService> {
         let mut services = self.services.write().unwrap();
-        if services.contains_key(&id) {
-            services.insert(id, updated.clone());
+        if let std::collections::hash_map::Entry::Occupied(mut e) = services.entry(id) {
+            e.insert(updated.clone());
             Some(updated)
         } else {
             None

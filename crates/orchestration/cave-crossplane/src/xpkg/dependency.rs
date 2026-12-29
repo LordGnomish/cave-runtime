@@ -144,15 +144,13 @@ mod tests {
         g.add_edge("a", "b").unwrap();
         g.add_edge("b", "c").unwrap();
         let order = g.topo_sort().unwrap();
-        assert_eq!(
+        assert!(
             order.iter().position(|n| n == "c").unwrap()
-                < order.iter().position(|n| n == "b").unwrap(),
-            true
+                < order.iter().position(|n| n == "b").unwrap()
         );
-        assert_eq!(
+        assert!(
             order.iter().position(|n| n == "b").unwrap()
-                < order.iter().position(|n| n == "a").unwrap(),
-            true
+                < order.iter().position(|n| n == "a").unwrap()
         );
     }
 

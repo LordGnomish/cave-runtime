@@ -40,46 +40,44 @@ fn apply_transforms(ctx: &mut PluginCtx, config: &Value) {
     // rename
     if let Some(arr) = config["rename"]["headers"].as_array() {
         for v in arr {
-            if let Some(s) = v.as_str() {
-                if let Some((old, new)) = kv_split(s) {
-                    if let Some(val) = ctx.headers.remove(&old.to_lowercase()) {
-                        ctx.headers.insert(new.to_lowercase(), val);
-                    }
-                }
+            if let Some(s) = v.as_str()
+                && let Some((old, new)) = kv_split(s)
+                && let Some(val) = ctx.headers.remove(&old.to_lowercase())
+            {
+                ctx.headers.insert(new.to_lowercase(), val);
             }
         }
     }
     // replace (only if key exists)
     if let Some(arr) = config["replace"]["headers"].as_array() {
         for v in arr {
-            if let Some(s) = v.as_str() {
-                if let Some((k, val)) = kv_split(s) {
-                    if ctx.headers.contains_key(&k.to_lowercase()) {
-                        ctx.headers.insert(k.to_lowercase(), val.to_string());
-                    }
-                }
+            if let Some(s) = v.as_str()
+                && let Some((k, val)) = kv_split(s)
+                && ctx.headers.contains_key(&k.to_lowercase())
+            {
+                ctx.headers.insert(k.to_lowercase(), val.to_string());
             }
         }
     }
     // add (only if key does NOT exist)
     if let Some(arr) = config["add"]["headers"].as_array() {
         for v in arr {
-            if let Some(s) = v.as_str() {
-                if let Some((k, val)) = kv_split(s) {
-                    ctx.headers
-                        .entry(k.to_lowercase())
-                        .or_insert_with(|| val.to_string());
-                }
+            if let Some(s) = v.as_str()
+                && let Some((k, val)) = kv_split(s)
+            {
+                ctx.headers
+                    .entry(k.to_lowercase())
+                    .or_insert_with(|| val.to_string());
             }
         }
     }
     // append (always add, even if exists)
     if let Some(arr) = config["append"]["headers"].as_array() {
         for v in arr {
-            if let Some(s) = v.as_str() {
-                if let Some((k, val)) = kv_split(s) {
-                    ctx.headers.insert(k.to_lowercase(), val.to_string());
-                }
+            if let Some(s) = v.as_str()
+                && let Some((k, val)) = kv_split(s)
+            {
+                ctx.headers.insert(k.to_lowercase(), val.to_string());
             }
         }
     }
@@ -108,23 +106,22 @@ fn apply_transforms(ctx: &mut PluginCtx, config: &Value) {
     }
     if let Some(arr) = config["add"]["querystring"].as_array() {
         for v in arr {
-            if let Some(s) = v.as_str() {
-                if let Some((k, val)) = kv_split(s) {
-                    if !query_pairs.iter().any(|(qk, _)| qk == k) {
-                        query_pairs.push((k.to_string(), val.to_string()));
-                    }
-                }
+            if let Some(s) = v.as_str()
+                && let Some((k, val)) = kv_split(s)
+                && !query_pairs.iter().any(|(qk, _)| qk == k)
+            {
+                query_pairs.push((k.to_string(), val.to_string()));
             }
         }
     }
     if let Some(arr) = config["replace"]["querystring"].as_array() {
         for v in arr {
-            if let Some(s) = v.as_str() {
-                if let Some((k, val)) = kv_split(s) {
-                    for (qk, qv) in &mut query_pairs {
-                        if qk == k {
-                            *qv = val.to_string();
-                        }
+            if let Some(s) = v.as_str()
+                && let Some((k, val)) = kv_split(s)
+            {
+                for (qk, qv) in &mut query_pairs {
+                    if qk == k {
+                        *qv = val.to_string();
                     }
                 }
             }
@@ -138,58 +135,56 @@ fn apply_transforms(ctx: &mut PluginCtx, config: &Value) {
         .join("&");
 
     // --- Body (JSON) ---
-    if let Ok(mut json_body) = serde_json::from_slice::<Value>(&ctx.body) {
-        if let Some(obj) = json_body.as_object_mut() {
-            if let Some(arr) = config["remove"]["body"].as_array() {
-                for v in arr {
-                    if let Some(k) = v.as_str() {
-                        obj.remove(k);
-                    }
+    if let Ok(mut json_body) = serde_json::from_slice::<Value>(&ctx.body)
+        && let Some(obj) = json_body.as_object_mut()
+    {
+        if let Some(arr) = config["remove"]["body"].as_array() {
+            for v in arr {
+                if let Some(k) = v.as_str() {
+                    obj.remove(k);
                 }
             }
-            if let Some(arr) = config["add"]["body"].as_array() {
-                for v in arr {
-                    if let Some(s) = v.as_str() {
-                        if let Some((k, val)) = kv_split(s) {
-                            obj.entry(k)
-                                .or_insert_with(|| Value::String(val.to_string()));
-                        }
-                    }
+        }
+        if let Some(arr) = config["add"]["body"].as_array() {
+            for v in arr {
+                if let Some(s) = v.as_str()
+                    && let Some((k, val)) = kv_split(s)
+                {
+                    obj.entry(k)
+                        .or_insert_with(|| Value::String(val.to_string()));
                 }
             }
-            if let Some(arr) = config["replace"]["body"].as_array() {
-                for v in arr {
-                    if let Some(s) = v.as_str() {
-                        if let Some((k, val)) = kv_split(s) {
-                            if obj.contains_key(k) {
-                                obj.insert(k.to_string(), Value::String(val.to_string()));
-                            }
-                        }
-                    }
+        }
+        if let Some(arr) = config["replace"]["body"].as_array() {
+            for v in arr {
+                if let Some(s) = v.as_str()
+                    && let Some((k, val)) = kv_split(s)
+                    && obj.contains_key(k)
+                {
+                    obj.insert(k.to_string(), Value::String(val.to_string()));
                 }
             }
-            if let Some(arr) = config["rename"]["body"].as_array() {
-                for v in arr {
-                    if let Some(s) = v.as_str() {
-                        if let Some((old, new)) = kv_split(s) {
-                            if let Some(val) = obj.remove(old) {
-                                obj.insert(new.to_string(), val);
-                            }
-                        }
-                    }
+        }
+        if let Some(arr) = config["rename"]["body"].as_array() {
+            for v in arr {
+                if let Some(s) = v.as_str()
+                    && let Some((old, new)) = kv_split(s)
+                    && let Some(val) = obj.remove(old)
+                {
+                    obj.insert(new.to_string(), val);
                 }
             }
-            // allow list — drop everything else
-            if let Some(arr) = config["allow"]["body"].as_array() {
-                let allowed: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
-                if !allowed.is_empty() {
-                    obj.retain(|k, _| allowed.contains(&k.as_str()));
-                }
+        }
+        // allow list — drop everything else
+        if let Some(arr) = config["allow"]["body"].as_array() {
+            let allowed: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
+            if !allowed.is_empty() {
+                obj.retain(|k, _| allowed.contains(&k.as_str()));
             }
+        }
 
-            if let Ok(new_body) = serde_json::to_vec(obj) {
-                ctx.body = bytes::Bytes::from(new_body);
-            }
+        if let Ok(new_body) = serde_json::to_vec(obj) {
+            ctx.body = bytes::Bytes::from(new_body);
         }
     }
 }

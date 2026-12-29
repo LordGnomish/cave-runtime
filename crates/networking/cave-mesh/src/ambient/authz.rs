@@ -90,30 +90,30 @@ impl AuthRequest {
 
 impl Rule {
     pub fn matches(&self, req: &AuthRequest) -> bool {
-        if let Some(p) = &self.from.principal {
-            if p != &req.source_principal {
-                return false;
-            }
+        if let Some(p) = &self.from.principal
+            && p != &req.source_principal
+        {
+            return false;
         }
-        if let Some(n) = &self.from.namespace {
-            if n != &req.source_namespace {
-                return false;
-            }
+        if let Some(n) = &self.from.namespace
+            && n != &req.source_namespace
+        {
+            return false;
         }
-        if let Some(m) = &self.to.method {
-            if !req.method.eq_ignore_ascii_case(m) {
-                return false;
-            }
+        if let Some(m) = &self.to.method
+            && !req.method.eq_ignore_ascii_case(m)
+        {
+            return false;
         }
-        if let Some(p) = &self.to.path_exact {
-            if p != &req.path {
-                return false;
-            }
+        if let Some(p) = &self.to.path_exact
+            && p != &req.path
+        {
+            return false;
         }
-        if let Some(p) = &self.to.path_prefix {
-            if !req.path.starts_with(p) {
-                return false;
-            }
+        if let Some(p) = &self.to.path_prefix
+            && !req.path.starts_with(p)
+        {
+            return false;
         }
         if let Some(w) = &self.when {
             match req.jwt_claim(&w.claim) {

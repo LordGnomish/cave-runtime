@@ -36,7 +36,7 @@ pub fn get(
 fn derive_spec(t: &IcebergTable) -> PartitionSpec {
     // Deterministic fields keyed off namespace+name so two reads agree.
     let mut fields = Vec::new();
-    let base_id = ((t.partition_spec_id as u32).saturating_mul(1000)) + 1000;
+    let base_id = (t.partition_spec_id.saturating_mul(1000)) + 1000;
     fields.push(PartitionField {
         field_id: base_id,
         source_id: 1,

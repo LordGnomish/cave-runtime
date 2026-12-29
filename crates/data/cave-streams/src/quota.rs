@@ -148,6 +148,12 @@ pub struct QuotaManager {
     request_buckets: DashMap<String, TokenBucket>,
 }
 
+impl Default for QuotaManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl QuotaManager {
     pub fn new() -> Self {
         Self {

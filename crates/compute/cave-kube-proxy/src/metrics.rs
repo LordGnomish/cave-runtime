@@ -112,12 +112,10 @@ impl KubeProxyMetrics {
     /// scrape the proxier without an extra dependency at this layer.
     pub fn render_prometheus(&self) -> String {
         let mut s = String::new();
-        s.push_str(&format!(
-            "# HELP kubeproxy_sync_proxy_rules_last_timestamp_seconds Last sync timestamp\n"
-        ));
-        s.push_str(&format!(
-            "# TYPE kubeproxy_sync_proxy_rules_last_timestamp_seconds gauge\n"
-        ));
+        s.push_str(
+            "# HELP kubeproxy_sync_proxy_rules_last_timestamp_seconds Last sync timestamp\n",
+        );
+        s.push_str("# TYPE kubeproxy_sync_proxy_rules_last_timestamp_seconds gauge\n");
         s.push_str(&format!(
             "kubeproxy_sync_proxy_rules_last_timestamp_seconds {}\n",
             self.last_sync_timestamp_secs

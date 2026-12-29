@@ -50,7 +50,7 @@ pub fn provider_histogram(rows: &[LiteLlmModel]) -> Vec<(String, usize)> {
     acc.into_iter().collect()
 }
 
-pub fn with_fallback<'a>(rows: &'a [LiteLlmModel]) -> Vec<&'a LiteLlmModel> {
+pub fn with_fallback(rows: &[LiteLlmModel]) -> Vec<&LiteLlmModel> {
     rows.iter()
         .filter(|m| !m.fallback_chain.is_empty())
         .collect()

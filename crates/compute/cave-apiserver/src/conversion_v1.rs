@@ -33,15 +33,11 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+#[derive(Default)]
 pub enum ConversionStrategyType {
+    #[default]
     None,
     Webhook,
-}
-
-impl Default for ConversionStrategyType {
-    fn default() -> Self {
-        ConversionStrategyType::None
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

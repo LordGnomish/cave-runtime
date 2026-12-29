@@ -100,10 +100,10 @@ pub struct Toleration {
 /// Whether a single toleration covers a single taint. Mirrors
 /// `apimachinery/pkg/api/v1/helper/helpers.go::Toleration::ToleratesTaint`.
 pub fn tolerates(toleration: &Toleration, taint: &Taint) -> bool {
-    if let Some(eff) = toleration.effect {
-        if eff != taint.effect {
-            return false;
-        }
+    if let Some(eff) = toleration.effect
+        && eff != taint.effect
+    {
+        return false;
     }
     match toleration.operator {
         TolerationOperator::Exists => {

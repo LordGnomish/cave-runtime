@@ -87,7 +87,7 @@ mod cycle_1778774770_a1 {
     #[test]
     #[ignore = "impl pending"]
     fn test_resource_event_long_tenant() {
-        let tenant_id = String::from("a".repeat(100));
+        let tenant_id = "a".repeat(100);
         // Test handling of long tenant IDs
         assert_eq!(tenant_id.len(), 100);
     }

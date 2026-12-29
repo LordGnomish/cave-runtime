@@ -185,10 +185,10 @@ impl DefectDojoPlugin {
         if !is_iso_day(&f.last_seen_day) {
             return Err(DefectError::InvalidDay(f.last_seen_day));
         }
-        if let Some(d) = &f.closed_day {
-            if !is_iso_day(d) {
-                return Err(DefectError::InvalidDay(d.clone()));
-            }
+        if let Some(d) = &f.closed_day
+            && !is_iso_day(d)
+        {
+            return Err(DefectError::InvalidDay(d.clone()));
         }
         if let Some(idx) = self
             .findings
@@ -218,18 +218,14 @@ impl DefectDojoPlugin {
             .findings
             .iter()
             .filter(|f| f.tenant == q.tenant)
-            .filter(|f| q.product.as_deref().map_or(true, |p| f.product == p))
-            .filter(|f| q.severity.map_or(true, |s| f.severity == s))
-            .filter(|f| q.status.map_or(true, |s| f.status == s))
-            .filter(|f| {
-                q.cve
-                    .as_deref()
-                    .map_or(true, |c| f.cve.as_deref() == Some(c))
-            })
+            .filter(|f| q.product.as_deref().is_none_or(|p| f.product == p))
+            .filter(|f| q.severity.is_none_or(|s| f.severity == s))
+            .filter(|f| q.status.is_none_or(|s| f.status == s))
+            .filter(|f| q.cve.as_deref().is_none_or(|c| f.cve.as_deref() == Some(c)))
             .filter(|f| {
                 q.assigned_to
                     .as_deref()
-                    .map_or(true, |u| f.assigned_to.as_deref() == Some(u))
+                    .is_none_or(|u| f.assigned_to.as_deref() == Some(u))
             })
             .take(limit)
             .collect();
@@ -336,10 +332,10 @@ impl DefectDojoPlugin {
             }
         });
         for id in &expired_ids {
-            if let Some(f) = self.findings.iter_mut().find(|f| f.id == *id) {
-                if f.status == FindingStatus::RiskAccepted {
-                    f.status = FindingStatus::Open;
-                }
+            if let Some(f) = self.findings.iter_mut().find(|f| f.id == *id)
+                && f.status == FindingStatus::RiskAccepted
+            {
+                f.status = FindingStatus::Open;
             }
         }
         expired_ids.len()

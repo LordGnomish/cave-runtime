@@ -39,10 +39,10 @@ impl IacScanner for TerraformScanner {
         let body: Body = hcl::from_str(content).map_err(|e| IacError::Parse(e.to_string()))?;
         let mut out = Vec::new();
         for s in body.into_iter() {
-            if let hcl::Structure::Block(b) = s {
-                if b.identifier.as_str() == "resource" {
-                    scan_resource(&b, path, &mut out);
-                }
+            if let hcl::Structure::Block(b) = s
+                && b.identifier.as_str() == "resource"
+            {
+                scan_resource(&b, path, &mut out);
             }
         }
         Ok(out)
@@ -85,18 +85,17 @@ fn expr_as_str(e: &Expression) -> Option<String> {
 
 fn scan_s3(b: &Block, path: &str, out: &mut Vec<IacFinding>) {
     // AVD-AWS-0001: ACL is public-*
-    if let Some(acl_expr) = attr_value(b, "acl") {
-        if let Some(s) = expr_as_str(acl_expr) {
-            if s.starts_with("public-") {
-                out.push(IacFinding {
-                    rule_id: "AVD-AWS-0001".into(),
-                    severity: Severity::High,
-                    message: format!("S3 bucket has public ACL `{s}`"),
-                    file: path.to_string(),
-                    line: 0,
-                });
-            }
-        }
+    if let Some(acl_expr) = attr_value(b, "acl")
+        && let Some(s) = expr_as_str(acl_expr)
+        && s.starts_with("public-")
+    {
+        out.push(IacFinding {
+            rule_id: "AVD-AWS-0001".into(),
+            severity: Severity::High,
+            message: format!("S3 bucket has public ACL `{s}`"),
+            file: path.to_string(),
+            line: 0,
+        });
     }
     // AVD-AWS-0088: missing server_side_encryption_configuration
     if nested_block(b, "server_side_encryption_configuration").is_none() {
@@ -116,21 +115,21 @@ fn scan_sg(b: &Block, path: &str, out: &mut Vec<IacFinding>) {
         if nb.identifier.as_str() != "ingress" {
             continue;
         }
-        if let Some(cidr_expr) = attr_value(nb, "cidr_blocks") {
-            if let Expression::Array(items) = cidr_expr {
-                for it in items {
-                    if let Some(s) = expr_as_str(it) {
-                        if s == "0.0.0.0/0" || s == "::/0" {
-                            out.push(IacFinding {
-                                rule_id: "AVD-AWS-0107".into(),
-                                severity: Severity::Critical,
-                                message: "Security group ingress permits 0.0.0.0/0".into(),
-                                file: path.to_string(),
-                                line: 0,
-                            });
-                            return;
-                        }
-                    }
+        if let Some(cidr_expr) = attr_value(nb, "cidr_blocks")
+            && let Expression::Array(items) = cidr_expr
+        {
+            for it in items {
+                if let Some(s) = expr_as_str(it)
+                    && (s == "0.0.0.0/0" || s == "::/0")
+                {
+                    out.push(IacFinding {
+                        rule_id: "AVD-AWS-0107".into(),
+                        severity: Severity::Critical,
+                        message: "Security group ingress permits 0.0.0.0/0".into(),
+                        file: path.to_string(),
+                        line: 0,
+                    });
+                    return;
                 }
             }
         }
@@ -139,32 +138,31 @@ fn scan_sg(b: &Block, path: &str, out: &mut Vec<IacFinding>) {
 
 fn scan_iam_policy(b: &Block, path: &str, out: &mut Vec<IacFinding>) {
     // AVD-AWS-0057: policy contains "Action": "*"
-    if let Some(p) = attr_value(b, "policy") {
-        if let Some(s) = expr_as_str(p) {
-            if s.contains("\"Action\":\"*\"") || s.contains("\"Action\": \"*\"") {
-                out.push(IacFinding {
-                    rule_id: "AVD-AWS-0057".into(),
-                    severity: Severity::High,
-                    message: "IAM policy grants wildcard Action `*`".into(),
-                    file: path.to_string(),
-                    line: 0,
-                });
-            }
-        }
+    if let Some(p) = attr_value(b, "policy")
+        && let Some(s) = expr_as_str(p)
+        && (s.contains("\"Action\":\"*\"") || s.contains("\"Action\": \"*\""))
+    {
+        out.push(IacFinding {
+            rule_id: "AVD-AWS-0057".into(),
+            severity: Severity::High,
+            message: "IAM policy grants wildcard Action `*`".into(),
+            file: path.to_string(),
+            line: 0,
+        });
     }
 }
 
 fn scan_db_instance(b: &Block, path: &str, out: &mut Vec<IacFinding>) {
     // AVD-AWS-0017: publicly_accessible = true
-    if let Some(e) = attr_value(b, "publicly_accessible") {
-        if let Expression::Bool(true) = e {
-            out.push(IacFinding {
-                rule_id: "AVD-AWS-0017".into(),
-                severity: Severity::High,
-                message: "RDS instance is publicly accessible".into(),
-                file: path.to_string(),
-                line: 0,
-            });
-        }
+    if let Some(e) = attr_value(b, "publicly_accessible")
+        && let Expression::Bool(true) = e
+    {
+        out.push(IacFinding {
+            rule_id: "AVD-AWS-0017".into(),
+            severity: Severity::High,
+            message: "RDS instance is publicly accessible".into(),
+            file: path.to_string(),
+            line: 0,
+        });
     }
 }

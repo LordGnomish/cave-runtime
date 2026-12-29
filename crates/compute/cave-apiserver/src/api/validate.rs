@@ -526,17 +526,13 @@ pub fn validate_update(old: &Value, new: &Value, kind: &Kind) -> Errors {
                 errors.invalid("spec.clusterIPs[0]", ips, "may not change once set");
             }
         }
-        "EndpointSlice" => {
-            if old.get("addressType") != new.get("addressType") {
-                let value = new.get("addressType").unwrap_or(&none);
-                errors.invalid("addressType", value, "field is immutable");
-            }
+        "EndpointSlice" if old.get("addressType") != new.get("addressType") => {
+            let value = new.get("addressType").unwrap_or(&none);
+            errors.invalid("addressType", value, "field is immutable");
         }
-        "ControllerRevision" => {
-            if old.get("data") != new.get("data") {
-                let value = new.get("data").unwrap_or(&none);
-                errors.invalid("data", value, "field is immutable");
-            }
+        "ControllerRevision" if old.get("data") != new.get("data") => {
+            let value = new.get("data").unwrap_or(&none);
+            errors.invalid("data", value, "field is immutable");
         }
         "CSINode" => {
             // Only how many volumes a driver can have may change.

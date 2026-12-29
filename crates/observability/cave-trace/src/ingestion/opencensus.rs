@@ -166,10 +166,10 @@ pub fn parse_opencensus_json(body: &[u8], tenant_id: &str) -> Result<Vec<Span>> 
     );
 
     if let Some(node) = &req.node {
-        if let Some(id) = &node.identifier {
-            if let Some(h) = &id.host_name {
-                resource_attrs.insert("host.name".into(), TagValue::String(h.clone()));
-            }
+        if let Some(id) = &node.identifier
+            && let Some(h) = &id.host_name
+        {
+            resource_attrs.insert("host.name".into(), TagValue::String(h.clone()));
         }
         if let Some(attrs) = &node.attributes {
             for (k, v) in attrs {
@@ -323,10 +323,10 @@ fn oc_attr_to_tag(v: &OcAttributeValue) -> TagValue {
         if let Some(i) = n.as_i64() {
             return TagValue::Int(i);
         }
-        if let Some(s) = n.as_str() {
-            if let Ok(i) = s.parse::<i64>() {
-                return TagValue::Int(i);
-            }
+        if let Some(s) = n.as_str()
+            && let Ok(i) = s.parse::<i64>()
+        {
+            return TagValue::Int(i);
         }
     }
     TagValue::String(String::new())

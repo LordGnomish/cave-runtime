@@ -87,10 +87,10 @@ fn matches_criteria(
             return false;
         }
     }
-    if let Some(re) = regex {
-        if !re.is_match(&asset.path) {
-            return false;
-        }
+    if let Some(re) = regex
+        && !re.is_match(&asset.path)
+    {
+        return false;
     }
     true
 }

@@ -137,12 +137,12 @@ impl Snapshot {
                 "manifest_list path must not be empty".into(),
             ));
         }
-        if let Some(p) = self.parent_snapshot_id {
-            if p == self.snapshot_id {
-                return Err(IcebergError::Snapshot(
-                    "parent_snapshot_id must differ from snapshot_id".into(),
-                ));
-            }
+        if let Some(p) = self.parent_snapshot_id
+            && p == self.snapshot_id
+        {
+            return Err(IcebergError::Snapshot(
+                "parent_snapshot_id must differ from snapshot_id".into(),
+            ));
         }
         Ok(())
     }

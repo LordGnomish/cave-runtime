@@ -40,8 +40,8 @@ impl AdmissionStore {
 
     pub fn update_policy(&self, id: Uuid, updated: AdmissionPolicy) -> Option<AdmissionPolicy> {
         let mut policies = self.policies.write().unwrap();
-        if policies.contains_key(&id) {
-            policies.insert(id, updated.clone());
+        if let std::collections::hash_map::Entry::Occupied(mut e) = policies.entry(id) {
+            e.insert(updated.clone());
             Some(updated)
         } else {
             None

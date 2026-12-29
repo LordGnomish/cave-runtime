@@ -706,18 +706,17 @@ impl RaftCore {
                     count += 1;
                 }
             }
-            if count >= majority {
-                if let Some(e) = self.log_at(n) {
-                    if e.term == current_term {
-                        self.commit_index = n;
-                        debug!(
-                            commit_index = n,
-                            term = current_term,
-                            "leader committed up to N"
-                        );
-                        break;
-                    }
-                }
+            if count >= majority
+                && let Some(e) = self.log_at(n)
+                && e.term == current_term
+            {
+                self.commit_index = n;
+                debug!(
+                    commit_index = n,
+                    term = current_term,
+                    "leader committed up to N"
+                );
+                break;
             }
             n -= 1;
         }
@@ -1692,16 +1691,15 @@ mod tests {
             drive_step(&mut cores, now);
 
             // Once a leader exists, propose a command.
-            if !proposed {
-                if let Some(leader_id) = cores
+            if !proposed
+                && let Some(leader_id) = cores
                     .iter()
                     .find(|c| c.role() == Role::Leader)
                     .map(|c| c.local_id)
-                {
-                    let idx = pos_of(&cores, leader_id).unwrap();
-                    cores[idx].propose(b"hello-cluster".to_vec()).unwrap();
-                    proposed = true;
-                }
+            {
+                let idx = pos_of(&cores, leader_id).unwrap();
+                cores[idx].propose(b"hello-cluster".to_vec()).unwrap();
+                proposed = true;
             }
 
             // Done when every node has the entry AND the leader has committed.

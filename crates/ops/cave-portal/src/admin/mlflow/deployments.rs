@@ -48,10 +48,7 @@ pub fn total_requests_24h(rows: &[ModelDeployment]) -> u64 {
     rows.iter().map(|d| d.request_count_24h).sum()
 }
 
-pub fn slow_deployments<'a>(
-    rows: &'a [ModelDeployment],
-    p95_threshold_ms: u32,
-) -> Vec<&'a ModelDeployment> {
+pub fn slow_deployments(rows: &[ModelDeployment], p95_threshold_ms: u32) -> Vec<&ModelDeployment> {
     rows.iter()
         .filter(|d| d.p95_latency_ms > p95_threshold_ms)
         .collect()

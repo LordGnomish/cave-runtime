@@ -68,10 +68,10 @@ fn extract_session_cookie(req: &Request) -> Option<String> {
     let raw = req.headers().get(header::COOKIE)?.to_str().ok()?;
     for kv in raw.split(';') {
         let kv = kv.trim();
-        if let Some(value) = kv.strip_prefix("cave_session=") {
-            if !value.is_empty() {
-                return Some(value.to_string());
-            }
+        if let Some(value) = kv.strip_prefix("cave_session=")
+            && !value.is_empty()
+        {
+            return Some(value.to_string());
         }
     }
     None
@@ -166,10 +166,10 @@ pub async fn auth_middleware_inner(
         // No enforcement here — a missing or expired token just
         // means no claims, which is the dev `?tenant_id=...`
         // shortcut path.
-        if let Some(token) = extract_bearer_token(&req).or_else(|| extract_session_cookie(&req)) {
-            if let Ok(claims) = read_token(&state.jwt_secret, &token) {
-                req.extensions_mut().insert(claims);
-            }
+        if let Some(token) = extract_bearer_token(&req).or_else(|| extract_session_cookie(&req))
+            && let Ok(claims) = read_token(&state.jwt_secret, &token)
+        {
+            req.extensions_mut().insert(claims);
         }
         return next.run(req).await;
     }

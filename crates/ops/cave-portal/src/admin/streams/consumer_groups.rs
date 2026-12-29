@@ -33,10 +33,7 @@ pub fn total_lag(rows: &[StreamsConsumerGroup]) -> u64 {
     rows.iter().map(|g| g.lag()).sum()
 }
 
-pub fn lagging_groups<'a>(
-    rows: &'a [StreamsConsumerGroup],
-    threshold: u64,
-) -> Vec<&'a StreamsConsumerGroup> {
+pub fn lagging_groups(rows: &[StreamsConsumerGroup], threshold: u64) -> Vec<&StreamsConsumerGroup> {
     rows.iter().filter(|g| g.lag() >= threshold).collect()
 }
 

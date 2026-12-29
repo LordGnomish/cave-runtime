@@ -99,15 +99,12 @@ impl Jwk {
     }
 
     pub fn algorithm(&self) -> MeshResult<Algorithm> {
-        let alg = self
-            .alg
-            .as_deref()
-            .unwrap_or_else(|| match self.kty.as_str() {
-                "RSA" => "RS256",
-                "EC" => "ES256",
-                "oct" => "HS256",
-                _ => "",
-            });
+        let alg = self.alg.as_deref().unwrap_or(match self.kty.as_str() {
+            "RSA" => "RS256",
+            "EC" => "ES256",
+            "oct" => "HS256",
+            _ => "",
+        });
         parse_alg(alg)
     }
 }
@@ -226,10 +223,10 @@ impl JwksCache {
         // Fast-path: cached and fresh.
         {
             let entries = self.entries.lock().unwrap();
-            if let Some(e) = entries.get(issuer) {
-                if e.fetched_at.elapsed() < self.ttl {
-                    return Ok(e.set.clone());
-                }
+            if let Some(e) = entries.get(issuer)
+                && e.fetched_at.elapsed() < self.ttl
+            {
+                return Ok(e.set.clone());
             }
         }
         // Slow-path: fetch.

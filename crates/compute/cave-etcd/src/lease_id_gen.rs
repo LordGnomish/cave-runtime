@@ -140,7 +140,7 @@ mod tests {
         // cite: etcd lessor#assignNewLeaseID retry loop
         let _tenant_id = "lid-003";
         let g = LeaseIdGenerator::new(0xface);
-        let blocked: HashSet<i64> = (1..=3).map(|n| g.next() & i64::MAX).collect();
+        let blocked: HashSet<i64> = (1..=3).map(|_n| g.next() & i64::MAX).collect();
         // Re-create a generator with the same seed to drive the same
         // first 3 candidates; allocate must skip them.
         let g = LeaseIdGenerator::new(0xface);

@@ -33,12 +33,15 @@ const FILE_CITE: Cite = Cite::backstage(
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default,
+)]
 pub enum WorkerKind {
     Qwen3CoderNext,
     Sonnet46,
     ClaudeOpus47,
     ManualBurak,
+    #[default]
     Other,
 }
 
@@ -93,12 +96,6 @@ pub struct WorkerSummary {
     pub tests_added: i64,
     pub crates_touched: u64,
     pub eval_seconds_total: u64,
-}
-
-impl Default for WorkerKind {
-    fn default() -> Self {
-        WorkerKind::Other
-    }
 }
 
 // ── Filter ────────────────────────────────────────────────────────────────────

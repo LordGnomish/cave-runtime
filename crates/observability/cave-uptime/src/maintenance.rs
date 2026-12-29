@@ -215,17 +215,17 @@ impl Maintenance {
         }
 
         // Window not yet started.
-        if let Some(start) = self.start_date {
-            if now < start {
-                return MaintenanceStatus::Scheduled;
-            }
+        if let Some(start) = self.start_date
+            && now < start
+        {
+            return MaintenanceStatus::Scheduled;
         }
 
         // Window already ended.
-        if let Some(end) = self.end_date {
-            if now > end {
-                return MaintenanceStatus::Ended;
-            }
+        if let Some(end) = self.end_date
+            && now > end
+        {
+            return MaintenanceStatus::Ended;
         }
 
         if self.strategy == MaintenanceStrategy::Single {
@@ -259,15 +259,15 @@ impl Maintenance {
     /// semantics of upstream's timeslot.
     pub fn is_active_at(&self, now: DateTime<Utc>) -> bool {
         // Respect overall [start_date, end_date] bounds first.
-        if let Some(start) = self.start_date {
-            if now < start {
-                return false;
-            }
+        if let Some(start) = self.start_date
+            && now < start
+        {
+            return false;
         }
-        if let Some(end) = self.end_date {
-            if now > end {
-                return false;
-            }
+        if let Some(end) = self.end_date
+            && now > end
+        {
+            return false;
         }
 
         match self.strategy {

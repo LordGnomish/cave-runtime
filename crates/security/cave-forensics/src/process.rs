@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn test_cap_constants_distinct() {
-        let set = vec![
+        let set = [
             cap::CAP_CHOWN,
             cap::CAP_DAC_OVERRIDE,
             cap::CAP_SETUID,

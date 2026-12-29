@@ -45,9 +45,7 @@ pub async fn serve(addr: String, plugins: Arc<PluginChain>) -> DnsResult<()> {
         .map_err(DnsError::Io)?;
     tracing::info!(addr = %addr, "DoH server listening");
 
-    axum::serve(listener, app)
-        .await
-        .map_err(|e| DnsError::Io(e.into()))
+    axum::serve(listener, app).await.map_err(DnsError::Io)
 }
 
 /// POST /dns-query — body is raw DNS message (application/dns-message).

@@ -409,7 +409,7 @@ impl PulsarServer {
         let prod = session
             .producers
             .get_mut(&s.producer_id)
-            .ok_or_else(|| StreamsError::ProducerIdNotFound(s.producer_id as i64))?;
+            .ok_or(StreamsError::ProducerIdNotFound(s.producer_id as i64))?;
         if (s.sequence_id as i64) <= prod.last_sequence_id {
             return Err(StreamsError::DuplicateSequenceNumber {
                 producer_id: s.producer_id as i64,

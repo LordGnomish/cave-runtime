@@ -208,15 +208,15 @@ impl ByoVnetConfig {
                 ),
             });
         }
-        if let Some(pod_subnet_id) = &self.pod_subnet_id {
-            if !pod_subnet_id.contains("/subnets/") {
-                return Err(CloudError::InvalidConfig {
-                    provider: ProviderName::Azure,
-                    reason: format!(
-                        "pod_subnet_id {pod_subnet_id:?} must be an ARM subnet resource id"
-                    ),
-                });
-            }
+        if let Some(pod_subnet_id) = &self.pod_subnet_id
+            && !pod_subnet_id.contains("/subnets/")
+        {
+            return Err(CloudError::InvalidConfig {
+                provider: ProviderName::Azure,
+                reason: format!(
+                    "pod_subnet_id {pod_subnet_id:?} must be an ARM subnet resource id"
+                ),
+            });
         }
         if !self.service_cidr.contains('/') {
             return Err(CloudError::InvalidConfig {
@@ -245,21 +245,21 @@ impl AgicBackendMatch {
                 reason: "AGIC backend match requires host or path_prefix".into(),
             });
         }
-        if let Some(p) = &self.path_prefix {
-            if !p.starts_with('/') {
-                return Err(CloudError::InvalidConfig {
-                    provider: ProviderName::Azure,
-                    reason: format!("path_prefix {p:?} must start with /"),
-                });
-            }
+        if let Some(p) = &self.path_prefix
+            && !p.starts_with('/')
+        {
+            return Err(CloudError::InvalidConfig {
+                provider: ProviderName::Azure,
+                reason: format!("path_prefix {p:?} must start with /"),
+            });
         }
-        if let Some(h) = &self.host {
-            if !h.contains('.') {
-                return Err(CloudError::InvalidConfig {
-                    provider: ProviderName::Azure,
-                    reason: format!("host {h:?} must be a fully qualified DNS name"),
-                });
-            }
+        if let Some(h) = &self.host
+            && !h.contains('.')
+        {
+            return Err(CloudError::InvalidConfig {
+                provider: ProviderName::Azure,
+                reason: format!("host {h:?} must be a fully qualified DNS name"),
+            });
         }
         if self.backend_pool.is_empty() {
             return Err(CloudError::InvalidConfig {
@@ -287,13 +287,13 @@ impl ApiServerVnetIntegration {
                 reason: "api server VNet integration requires subnet_id".into(),
             });
         }
-        if let Some(s) = &self.subnet_id {
-            if !s.starts_with("/subscriptions/") {
-                return Err(CloudError::InvalidConfig {
-                    provider: ProviderName::Azure,
-                    reason: format!("subnet_id {s:?} must be an ARM resource id"),
-                });
-            }
+        if let Some(s) = &self.subnet_id
+            && !s.starts_with("/subscriptions/")
+        {
+            return Err(CloudError::InvalidConfig {
+                provider: ProviderName::Azure,
+                reason: format!("subnet_id {s:?} must be an ARM resource id"),
+            });
         }
         Ok(())
     }

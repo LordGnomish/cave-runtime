@@ -30,8 +30,8 @@ impl ChaosStore {
     /// Update an existing experiment. Returns `true` if the experiment existed.
     pub fn update(&self, exp: ChaosExperiment) -> bool {
         let mut map = self.experiments.write().unwrap();
-        if map.contains_key(&exp.id) {
-            map.insert(exp.id, exp);
+        if let std::collections::hash_map::Entry::Occupied(mut e) = map.entry(exp.id) {
+            e.insert(exp);
             true
         } else {
             false

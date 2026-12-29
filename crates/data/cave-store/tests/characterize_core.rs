@@ -1575,7 +1575,7 @@ async fn characterize_wal_s3_replay_restores_bucket() {
 
     // Write a bucket via WAL
     {
-        let wal = WalWriter::open(dir.path()).unwrap();
+        let _wal = WalWriter::open(dir.path()).unwrap();
         let wal_arc = Arc::new(WalWriter::open(dir.path()).unwrap());
         let data_dir = dir.path().join("objects");
         std::fs::create_dir_all(&data_dir).unwrap();

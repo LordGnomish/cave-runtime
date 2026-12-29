@@ -146,26 +146,26 @@ async fn confirm_manufacturing_order(
             boms.get(&bom_id).cloned()
         };
 
-        if let Some(bom) = bom {
-            if let Some(routing_id) = bom.routing_id {
-                let routing = {
-                    let routings = store.routings.read().await;
-                    routings.get(&routing_id).cloned()
-                };
+        if let Some(bom) = bom
+            && let Some(routing_id) = bom.routing_id
+        {
+            let routing = {
+                let routings = store.routings.read().await;
+                routings.get(&routing_id).cloned()
+            };
 
-                if let Some(routing) = routing {
-                    // Create work orders from routing operations
-                    for op in &routing.operations {
-                        let wo = WorkOrder {
-                            id: Uuid::new_v4(),
-                            mo_id: id,
-                            workcenter_id: op.workcenter_id,
-                            duration_min: op.duration_min,
-                            state: WorkOrderState::Pending,
-                            created_at: Utc::now(),
-                        };
-                        store.work_orders.write().await.insert(wo.id, wo);
-                    }
+            if let Some(routing) = routing {
+                // Create work orders from routing operations
+                for op in &routing.operations {
+                    let wo = WorkOrder {
+                        id: Uuid::new_v4(),
+                        mo_id: id,
+                        workcenter_id: op.workcenter_id,
+                        duration_min: op.duration_min,
+                        state: WorkOrderState::Pending,
+                        created_at: Utc::now(),
+                    };
+                    store.work_orders.write().await.insert(wo.id, wo);
                 }
             }
         }

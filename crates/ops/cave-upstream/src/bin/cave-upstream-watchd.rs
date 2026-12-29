@@ -87,12 +87,11 @@ async fn main() -> anyhow::Result<()> {
     // CLI overrides
     if let Some(t) = cli.github_token.clone() {
         cfg.github_token = Some(t);
-    } else if cfg.github_token.is_none() {
-        if let Ok(t) = std::env::var("GITHUB_TOKEN") {
-            if !t.is_empty() {
-                cfg.github_token = Some(t);
-            }
-        }
+    } else if cfg.github_token.is_none()
+        && let Ok(t) = std::env::var("GITHUB_TOKEN")
+        && !t.is_empty()
+    {
+        cfg.github_token = Some(t);
     }
 
     if cli.print_config {

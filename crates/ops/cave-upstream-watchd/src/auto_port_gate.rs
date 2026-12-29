@@ -138,12 +138,10 @@ impl CharterV2Gate {
                 if let Some(rest) = value_part
                     .strip_prefix("fill_ratio")
                     .or_else(|| value_part.strip_prefix("ratio"))
+                    && let Some(after_eq) = rest.split_once('=')
+                    && let Ok(v) = after_eq.1.trim().parse::<f64>()
                 {
-                    if let Some(after_eq) = rest.split_once('=') {
-                        if let Ok(v) = after_eq.1.trim().parse::<f64>() {
-                            return Ok(Some(v));
-                        }
-                    }
+                    return Ok(Some(v));
                 }
             }
         }

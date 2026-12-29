@@ -121,7 +121,8 @@ impl SubscriptionDispatcher {
             SubscriptionType::Failover => {
                 // Active consumer = the one with the *lowest*
                 // failover_priority (ties broken by lowest consumer_id).
-                let active = inner
+
+                inner
                     .consumers
                     .values()
                     .filter(|c| c.has_permits)
@@ -130,8 +131,7 @@ impl SubscriptionDispatcher {
                             .cmp(&b.failover_priority)
                             .then(a.consumer_id.cmp(&b.consumer_id))
                     })
-                    .map(|c| c.consumer_id);
-                active
+                    .map(|c| c.consumer_id)
             }
             SubscriptionType::Shared => {
                 // Round-robin among consumers with permits.

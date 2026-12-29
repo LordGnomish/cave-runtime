@@ -308,7 +308,7 @@ pub fn cmd_dbsize(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
 
 // ── FLUSHDB ──────────────────────────────────────────────────────────────────
 
-pub fn cmd_flushdb(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
+pub fn cmd_flushdb(_args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     // ASYNC/SYNC modifier is accepted but we always flush synchronously
     db.flush();
     Ok(Resp::ok())
@@ -322,7 +322,7 @@ pub fn cmd_copy(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     }
     let src = &args[1];
     let dst = args[2].clone();
-    let replace = args.len() > 3 && args.iter().any(|a| a.to_ascii_uppercase() == b"REPLACE");
+    let replace = args.len() > 3 && args.iter().any(|a| a.eq_ignore_ascii_case(b"REPLACE"));
 
     if !replace && db.exists(&dst) {
         return Ok(Resp::Integer(0));

@@ -195,13 +195,13 @@ pub fn validate_certificate_spec(crt: &WebhookCertificateSpec, fld: &str) -> Vec
     }
 
     // revisionHistoryLimit >= 1. Cite: certificate.go:171-173.
-    if let Some(rhl) = crt.revision_history_limit {
-        if rhl < 1 {
-            el.push(ValidationError::new(
-                format!("{fld}.revisionHistoryLimit"),
-                "must not be less than 1",
-            ));
-        }
+    if let Some(rhl) = crt.revision_history_limit
+        && rhl < 1
+    {
+        el.push(ValidationError::new(
+            format!("{fld}.revisionHistoryLimit"),
+            "must not be less than 1",
+        ));
     }
 
     el
@@ -418,14 +418,14 @@ fn parse_ip(s: &str) -> Option<std::net::IpAddr> {
 fn parse_mail_address(s: &str) -> Option<String> {
     let trimmed = s.trim();
     // Name <addr> form.
-    if let (Some(lt), Some(gt)) = (trimmed.find('<'), trimmed.rfind('>')) {
-        if gt > lt {
-            let inner = trimmed[lt + 1..gt].trim();
-            if is_addr_spec(inner) {
-                return Some(inner.to_string());
-            }
-            return None;
+    if let (Some(lt), Some(gt)) = (trimmed.find('<'), trimmed.rfind('>'))
+        && gt > lt
+    {
+        let inner = trimmed[lt + 1..gt].trim();
+        if is_addr_spec(inner) {
+            return Some(inner.to_string());
         }
+        return None;
     }
     if is_addr_spec(trimmed) {
         Some(trimmed.to_string())

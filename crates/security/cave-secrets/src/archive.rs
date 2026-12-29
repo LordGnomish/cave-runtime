@@ -103,16 +103,17 @@ pub fn scan_tar_gz(bytes: &[u8], detectors: &[SecretDetector]) -> Vec<Finding> {
 
 /// Convenience: dispatch by magic bytes.
 pub fn scan_archive(bytes: &[u8], detectors: &[SecretDetector]) -> Vec<Finding> {
-    if bytes.len() >= 2 && bytes[..2] == [0x1f, 0x8b] {
-        if let Some(decoded) = decode_gzip(bytes) {
-            if looks_like_tar(&decoded) {
-                return scan_tar(&decoded, detectors);
-            }
-            if let Ok(text) = std::str::from_utf8(&decoded) {
-                return scan(text, "gzip://blob", detectors);
-            }
-            return scan_gzip_blob(bytes, "gzip://blob", detectors);
+    if bytes.len() >= 2
+        && bytes[..2] == [0x1f, 0x8b]
+        && let Some(decoded) = decode_gzip(bytes)
+    {
+        if looks_like_tar(&decoded) {
+            return scan_tar(&decoded, detectors);
         }
+        if let Ok(text) = std::str::from_utf8(&decoded) {
+            return scan(text, "gzip://blob", detectors);
+        }
+        return scan_gzip_blob(bytes, "gzip://blob", detectors);
     }
     if looks_like_tar(bytes) {
         return scan_tar(bytes, detectors);
@@ -164,7 +165,7 @@ mod tests {
             out.extend_from_slice(&hdr);
             out.extend_from_slice(data);
             let pad = (TAR_BLOCK - (data.len() % TAR_BLOCK)) % TAR_BLOCK;
-            out.extend(std::iter::repeat(0u8).take(pad));
+            out.extend(std::iter::repeat_n(0u8, pad));
         }
         out.extend([0u8; TAR_BLOCK * 2]);
         out

@@ -308,13 +308,10 @@ fn dispatch_apply_config_emits_leaf_patches() {
 fn dispatch_blocks_tenant_mutation() {
     let ev = FixedEvaluator::new().with(
         "expr",
-        CelValue::String(
-            format!(
-                r#"[{{"op":"replace","path":"{}","value":"globex"}}]"#,
-                TENANT_ANNOTATION_PATH
-            )
-            .into(),
-        ),
+        CelValue::String(format!(
+            r#"[{{"op":"replace","path":"{}","value":"globex"}}]"#,
+            TENANT_ANNOTATION_PATH
+        )),
     );
     let d = dispatcher_with(ev);
     let mut p = map("p", "acme");
@@ -493,13 +490,10 @@ fn plugin_does_not_apply_other_tenant() {
 fn plugin_denies_on_tenant_violation_attempt() {
     let ev = FixedEvaluator::new().with(
         "expr",
-        CelValue::String(
-            format!(
-                r#"[{{"op":"replace","path":"{}","value":"globex"}}]"#,
-                TENANT_ANNOTATION_PATH
-            )
-            .into(),
-        ),
+        CelValue::String(format!(
+            r#"[{{"op":"replace","path":"{}","value":"globex"}}]"#,
+            TENANT_ANNOTATION_PATH
+        )),
     );
     let store = Arc::new(MapStore::new());
     let mut policy = map("p", "acme");

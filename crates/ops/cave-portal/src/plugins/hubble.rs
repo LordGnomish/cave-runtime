@@ -266,10 +266,10 @@ impl HubblePlugin {
                 "tenant persona must scope by namespace or workload",
             ));
         }
-        if let (Some(f), Some(t)) = (q.from_ts, q.to_ts) {
-            if f > t {
-                return Err(HubbleError::InvalidRange);
-            }
+        if let (Some(f), Some(t)) = (q.from_ts, q.to_ts)
+            && f > t
+        {
+            return Err(HubbleError::InvalidRange);
         }
         let limit = q.limit.unwrap_or(DEFAULT_LIMIT);
         if limit > MAX_LIMIT {
@@ -281,28 +281,28 @@ impl HubblePlugin {
             .rev()
             .filter(|f| f.tenant == q.tenant)
             .filter(|f| {
-                q.namespace.as_deref().map_or(true, |ns| {
-                    f.source.namespace == ns || f.destination.namespace == ns
-                })
+                q.namespace
+                    .as_deref()
+                    .is_none_or(|ns| f.source.namespace == ns || f.destination.namespace == ns)
             })
             .filter(|f| {
-                q.workload.as_deref().map_or(true, |w| {
-                    f.source.workload == w || f.destination.workload == w
-                })
+                q.workload
+                    .as_deref()
+                    .is_none_or(|w| f.source.workload == w || f.destination.workload == w)
             })
-            .filter(|f| q.verdict.map_or(true, |v| f.verdict == v))
-            .filter(|f| q.l4.map_or(true, |p| f.l4 == p))
-            .filter(|f| q.l7.map_or(true, |p| f.l7 == p))
+            .filter(|f| q.verdict.is_none_or(|v| f.verdict == v))
+            .filter(|f| q.l4.is_none_or(|p| f.l4 == p))
+            .filter(|f| q.l7.is_none_or(|p| f.l7 == p))
             .filter(|f| {
                 q.http_status_min
-                    .map_or(true, |min| f.http_status.map_or(false, |s| s >= min))
+                    .is_none_or(|min| f.http_status.is_some_and(|s| s >= min))
             })
             .filter(|f| {
                 q.http_status_max
-                    .map_or(true, |max| f.http_status.map_or(false, |s| s <= max))
+                    .is_none_or(|max| f.http_status.is_some_and(|s| s <= max))
             })
-            .filter(|f| q.from_ts.map_or(true, |from| f.timestamp >= from))
-            .filter(|f| q.to_ts.map_or(true, |to| f.timestamp <= to))
+            .filter(|f| q.from_ts.is_none_or(|from| f.timestamp >= from))
+            .filter(|f| q.to_ts.is_none_or(|to| f.timestamp <= to))
             .take(limit)
             .cloned()
             .collect();
@@ -315,10 +315,11 @@ impl HubblePlugin {
     pub fn service_map(&self, tenant: &str, namespace: Option<&str>) -> Vec<ServiceEdge> {
         let mut acc: HashMap<(String, String), ServiceEdge> = HashMap::new();
         for f in self.flows.iter().filter(|f| f.tenant == tenant) {
-            if let Some(ns) = namespace {
-                if f.source.namespace != ns && f.destination.namespace != ns {
-                    continue;
-                }
+            if let Some(ns) = namespace
+                && f.source.namespace != ns
+                && f.destination.namespace != ns
+            {
+                continue;
             }
             let key = (f.source.key(), f.destination.key());
             let edge = acc.entry(key.clone()).or_insert(ServiceEdge {

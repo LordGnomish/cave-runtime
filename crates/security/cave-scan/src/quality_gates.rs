@@ -101,7 +101,7 @@ impl ProjectMetrics {
             }
         }
         Self {
-            new_issues_total: (critical + major + minor) as u64,
+            new_issues_total: (critical + major + minor),
             new_critical: critical,
             new_major: major,
             new_minor: minor,

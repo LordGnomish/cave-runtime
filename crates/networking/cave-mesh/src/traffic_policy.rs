@@ -257,11 +257,11 @@ pub fn to_envoy_outlier(od: &OutlierDetection) -> EnvoyOutlierDetection {
 
     if od.split_external_local_origin_errors {
         out.split_external_local_origin_errors = true;
-        if let Some(failures) = od.consecutive_local_origin_failures {
-            if failures > 0 {
-                out.consecutive_local_origin_failure = Some(failures);
-                out.enforcing_consecutive_local_origin_failure = Some(100);
-            }
+        if let Some(failures) = od.consecutive_local_origin_failures
+            && failures > 0
+        {
+            out.consecutive_local_origin_failure = Some(failures);
+            out.enforcing_consecutive_local_origin_failure = Some(100);
         }
         out.enforcing_local_origin_success_rate = Some(0);
     }

@@ -113,13 +113,13 @@ impl PluginRegistry {
         }
         // Prefix conflict check (different plugin claiming the same
         // prefix) — upstream's "duplicate" rejection.
-        if let Some(other) = self.prefixes.get(&entry.config_prefix) {
-            if other != &entry.name {
-                return Err(StreamsError::Internal(format!(
-                    "PluginRegistry: prefix '{}' already owned by '{}'",
-                    entry.config_prefix, other
-                )));
-            }
+        if let Some(other) = self.prefixes.get(&entry.config_prefix)
+            && other != &entry.name
+        {
+            return Err(StreamsError::Internal(format!(
+                "PluginRegistry: prefix '{}' already owned by '{}'",
+                entry.config_prefix, other
+            )));
         }
         self.prefixes
             .insert(entry.config_prefix.clone(), entry.name.clone());

@@ -79,7 +79,7 @@ pub fn cmd_xadd(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     let id_raw = &args[i];
     i += 1;
 
-    if (args.len() - i) % 2 != 0 {
+    if !(args.len() - i).is_multiple_of(2) {
         return Err(CacheError::Syntax);
     }
 
@@ -139,11 +139,11 @@ pub fn cmd_xadd(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     stream.entries.push(entry);
 
     // Apply MAXLEN trimming
-    if let Some((_, max)) = maxlen {
-        if stream.entries.len() > max {
-            let trim_count = stream.entries.len() - max;
-            stream.entries.drain(..trim_count);
-        }
+    if let Some((_, max)) = maxlen
+        && stream.entries.len() > max
+    {
+        let trim_count = stream.entries.len() - max;
+        stream.entries.drain(..trim_count);
     }
 
     Ok(Resp::BulkString(Some(id.to_string().into_bytes())))
@@ -269,7 +269,7 @@ fn xrange_impl(args: &[Vec<u8>], db: &mut Db, rev: bool) -> CacheResult<Resp> {
     } else {
         (&args[2], &args[3])
     };
-    let count = if args.len() > 4 && args[4].to_ascii_uppercase() == b"COUNT" {
+    let count = if args.len() > 4 && args[4].eq_ignore_ascii_case(b"COUNT") {
         Some(bytes_to_i64(&args[5]).ok_or(CacheError::NotInteger)? as usize)
     } else {
         None
@@ -338,7 +338,7 @@ pub fn cmd_xtrim(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     let key = &args[1];
     let strategy = &args[2];
     let mut i = 3;
-    let approx = if i < args.len() && args[i] == b"~" {
+    let _approx = if i < args.len() && args[i] == b"~" {
         i += 1;
         true
     } else {
@@ -531,7 +531,7 @@ fn xgroup_create(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     let key = &args[1];
     let group_name = args[2].clone();
     let id_raw = &args[3];
-    let mkstream = args.len() > 4 && args[4].to_ascii_uppercase() == b"MKSTREAM";
+    let mkstream = args.len() > 4 && args[4].eq_ignore_ascii_case(b"MKSTREAM");
 
     if !db.exists(key) {
         if mkstream {
@@ -733,8 +733,8 @@ pub fn cmd_xreadgroup(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     for (key, id_raw) in keys.iter().zip(ids.iter()) {
         let pending_only = id_raw == b">";
 
-        match db.get_typed_mut(key, "stream")? {
-            Some(entry) => match &mut entry.value {
+        if let Some(entry) = db.get_typed_mut(key, "stream")? {
+            match &mut entry.value {
                 Value::Stream(s) => {
                     let group_data = s
                         .groups
@@ -814,8 +814,7 @@ pub fn cmd_xreadgroup(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
                     }
                 }
                 _ => unreachable!(),
-            },
-            None => {}
+            }
         }
     }
 
@@ -912,7 +911,7 @@ pub fn cmd_xpending(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
                     // Range mode: XPENDING key group [[IDLE min-idle-time] start end count [consumer]]
                     let mut i = 3;
                     let mut idle_filter: Option<u64> = None;
-                    if i < args.len() && args[i].to_ascii_uppercase() == b"IDLE" {
+                    if i < args.len() && args[i].eq_ignore_ascii_case(b"IDLE") {
                         idle_filter =
                             Some(bytes_to_i64(&args[i + 1]).ok_or(CacheError::NotInteger)? as u64);
                         i += 2;
@@ -971,11 +970,11 @@ pub fn cmd_xclaim(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     let min_idle = bytes_to_i64(&args[4]).ok_or(CacheError::NotInteger)? as u64;
     let ids: Vec<StreamId> = args[5..]
         .iter()
-        .filter(|a| a.to_ascii_uppercase() != b"JUSTID" && a.to_ascii_uppercase() != b"FORCE")
+        .filter(|a| !a.eq_ignore_ascii_case(b"JUSTID") && !a.eq_ignore_ascii_case(b"FORCE"))
         .map(|id| StreamId::parse(id).ok_or_else(|| CacheError::generic("ERR Invalid stream ID")))
         .collect::<CacheResult<_>>()?;
 
-    let justid = args.iter().any(|a| a.to_ascii_uppercase() == b"JUSTID");
+    let justid = args.iter().any(|a| a.eq_ignore_ascii_case(b"JUSTID"));
     let ms = now_ms();
 
     let mut claimed = Vec::new();
@@ -1030,12 +1029,12 @@ pub fn cmd_xautoclaim(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     let min_idle = bytes_to_i64(&args[4]).ok_or(CacheError::NotInteger)? as u64;
     let start =
         StreamId::parse(&args[5]).ok_or_else(|| CacheError::generic("ERR Invalid stream ID"))?;
-    let count = if args.len() > 6 && args[6].to_ascii_uppercase() == b"COUNT" {
+    let count = if args.len() > 6 && args[6].eq_ignore_ascii_case(b"COUNT") {
         bytes_to_i64(&args[7]).ok_or(CacheError::NotInteger)? as usize
     } else {
         100
     };
-    let justid = args.iter().any(|a| a.to_ascii_uppercase() == b"JUSTID");
+    let justid = args.iter().any(|a| a.eq_ignore_ascii_case(b"JUSTID"));
     let ms = now_ms();
 
     match db.get_typed_mut(key, "stream")? {

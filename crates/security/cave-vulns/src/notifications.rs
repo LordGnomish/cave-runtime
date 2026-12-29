@@ -201,10 +201,10 @@ pub async fn fanout(
 ) -> Result<(), NotifyError> {
     let mut first_err = None;
     for s in sinks {
-        if let Err(e) = s.send(event).await {
-            if first_err.is_none() {
-                first_err = Some(e);
-            }
+        if let Err(e) = s.send(event).await
+            && first_err.is_none()
+        {
+            first_err = Some(e);
         }
     }
     match first_err {
@@ -285,7 +285,7 @@ mod tests {
 
     #[tokio::test]
     async fn log_sink_returns_ok() {
-        LogSink::default()
+        LogSink
             .send(&event_for(
                 EventKind::ScanCompleted,
                 &fin(FindingSeverity::Info),

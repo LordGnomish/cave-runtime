@@ -100,13 +100,13 @@ impl TxnMarkerStore {
         partition: i32,
         marker: TxnMarker,
     ) -> StreamsResult<i64> {
-        if let Some(prev) = self.last_epoch.get(&marker.producer_id) {
-            if marker.coordinator_epoch < *prev {
-                return Err(StreamsError::Internal(format!(
-                    "STALE_COORDINATOR_EPOCH: pid={}, got={}, last={}",
-                    marker.producer_id, marker.coordinator_epoch, *prev
-                )));
-            }
+        if let Some(prev) = self.last_epoch.get(&marker.producer_id)
+            && marker.coordinator_epoch < *prev
+        {
+            return Err(StreamsError::Internal(format!(
+                "STALE_COORDINATOR_EPOCH: pid={}, got={}, last={}",
+                marker.producer_id, marker.coordinator_epoch, *prev
+            )));
         }
         self.last_epoch
             .insert(marker.producer_id, marker.coordinator_epoch);

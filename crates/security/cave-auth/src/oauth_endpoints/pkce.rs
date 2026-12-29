@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn verifier_rejects_invalid_chars() {
         // Plus sign not in unreserved set.
-        let v: String = std::iter::repeat('+').take(43).collect();
+        let v: String = std::iter::repeat_n('+', 43).collect();
         assert!(!is_valid_verifier(&v));
     }
 

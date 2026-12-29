@@ -115,14 +115,14 @@ impl UserStore {
         let id = Uuid::new_v4();
         // The password first: a request can end while it is hashed, and a
         // record without a user is good for nothing.
-        if let Some(password) = password {
-            if let Err(error) = self.passwords.set(realm_id, id, &password).await {
-                tracing::error!(%error, "a user was not made");
-                return Err(match error {
-                    PasswordError::Busy => "busy",
-                    _ => "password_not_stored",
-                });
-            }
+        if let Some(password) = password
+            && let Err(error) = self.passwords.set(realm_id, id, &password).await
+        {
+            tracing::error!(%error, "a user was not made");
+            return Err(match error {
+                PasswordError::Busy => "busy",
+                _ => "password_not_stored",
+            });
         }
         let user = KeycloakUser {
             id,

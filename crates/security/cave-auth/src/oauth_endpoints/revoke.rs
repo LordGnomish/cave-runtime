@@ -47,14 +47,14 @@ pub async fn revoke(
             .into_response();
     }
     // Validate token_type_hint.
-    if let Some(hint) = form.token_type_hint.as_deref() {
-        if !matches!(hint, "access_token" | "refresh_token") {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error":"unsupported_token_type"})),
-            )
-                .into_response();
-        }
+    if let Some(hint) = form.token_type_hint.as_deref()
+        && !matches!(hint, "access_token" | "refresh_token")
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":"unsupported_token_type"})),
+        )
+            .into_response();
     }
     let client_id = form.client_id.as_deref();
     let secret = form.client_secret.as_deref();

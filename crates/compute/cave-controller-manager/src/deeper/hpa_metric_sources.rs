@@ -112,7 +112,7 @@ fn resource_desired(
         TargetType::Utilization | TargetType::AverageValue => {
             // desired = ceil(current * avg / target)
             let cur = reading.current_replicas.max(1) as u64;
-            let desired = (cur * avg + target - 1) / target;
+            let desired = (cur * avg).div_ceil(target);
             Ok(desired as u32)
         }
         TargetType::Value => Err(ControllerError::InvalidSpec {
@@ -133,7 +133,7 @@ fn pods_desired(reading: &MetricReading, target: u64) -> Result<u32, ControllerE
     let sum: u64 = reading.values.iter().copied().sum();
     let avg = sum / count;
     let cur = reading.current_replicas.max(1) as u64;
-    let desired = (cur * avg + target - 1) / target;
+    let desired = (cur * avg).div_ceil(target);
     Ok(desired as u32)
 }
 
@@ -152,9 +152,9 @@ fn object_desired(
     let cur = reading.current_replicas.max(1) as u64;
     match ttype {
         // Object/External Value: desired = ceil(current * v / target).
-        TargetType::Value => Ok(((cur * v + target - 1) / target) as u32),
+        TargetType::Value => Ok((cur * v).div_ceil(target) as u32),
         // Object/External AverageValue: target is per-pod; desired = ceil(v / target).
-        TargetType::AverageValue => Ok(((v + target - 1) / target) as u32),
+        TargetType::AverageValue => Ok(v.div_ceil(target) as u32),
         TargetType::Utilization => Err(ControllerError::InvalidSpec {
             kind: "HorizontalPodAutoscaler",
             reason: "Utilization targetType not allowed for Object/External metric".into(),

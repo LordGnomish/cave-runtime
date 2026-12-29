@@ -627,7 +627,7 @@ mod tests {
     #[test]
     fn allocate_picks_numa_with_most_headroom() {
         let mut m = MemoryManager::new(MemoryManagerPolicy::Static);
-        m.add_numa_node(0, block(0, 1 * 1024 * 1024 * 1024, 0, 0));
+        m.add_numa_node(0, block(0, 1024 * 1024 * 1024, 0, 0));
         m.add_numa_node(1, block(1, 16 * 1024 * 1024 * 1024, 0, 0));
         let n = m
             .allocate("p", "c", req(512 * 1024 * 1024, 0, 0), true)

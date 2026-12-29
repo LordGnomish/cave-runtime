@@ -101,10 +101,10 @@ impl<'c> Spider<'c> {
                     Some(b) => url::resolve(b, &href),
                     None => Some(href.clone()),
                 };
-                if let Some(r) = resolved {
-                    if !visited.contains(&r) {
-                        queue.push_back((r, depth + 1));
-                    }
+                if let Some(r) = resolved
+                    && !visited.contains(&r)
+                {
+                    queue.push_back((r, depth + 1));
                 }
             }
         }

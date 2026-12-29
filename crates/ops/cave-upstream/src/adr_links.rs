@@ -144,7 +144,7 @@ pub fn adrs_for(github_repo: &str) -> &'static [&'static str] {
 pub fn upstreams_for(adr_id: &str) -> Vec<&'static str> {
     let mut hits = Vec::new();
     for (repo, adrs) in ADR_LINKS {
-        if adrs.iter().any(|a| *a == adr_id) {
+        if adrs.contains(&adr_id) {
             hits.push(*repo);
         }
     }

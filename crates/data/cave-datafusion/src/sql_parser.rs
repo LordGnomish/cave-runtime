@@ -155,11 +155,11 @@ impl Parser {
     }
 
     fn matches_ident(&mut self, want: &str) -> bool {
-        if let Token::Ident(s) = self.peek() {
-            if s.eq_ignore_ascii_case(want) {
-                self.pos += 1;
-                return true;
-            }
+        if let Token::Ident(s) = self.peek()
+            && s.eq_ignore_ascii_case(want)
+        {
+            self.pos += 1;
+            return true;
         }
         false
     }
@@ -422,14 +422,13 @@ mod tests {
     fn string_literal_parses() {
         let s = parse_sql("SELECT a FROM t WHERE name = 'Alice'").unwrap();
         let where_e = s.where_clause.unwrap();
-        if let LogicalExpr::BinaryOp { right, .. } = where_e {
-            if let LogicalExpr::Literal {
+        if let LogicalExpr::BinaryOp { right, .. } = where_e
+            && let LogicalExpr::Literal {
                 value: Value::Utf8(s),
             } = *right
-            {
-                assert_eq!(s, "Alice");
-                return;
-            }
+        {
+            assert_eq!(s, "Alice");
+            return;
         }
         panic!("expected string literal in WHERE");
     }

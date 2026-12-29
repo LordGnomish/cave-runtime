@@ -198,7 +198,7 @@ fn aes_key_wrap(kek: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, KeyAgreementErr
     use aes::Aes256;
     use aes::cipher::generic_array::GenericArray;
     use aes::cipher::{BlockEncrypt, KeyInit};
-    if plaintext.len() % 8 != 0 || plaintext.is_empty() {
+    if !plaintext.len().is_multiple_of(8) || plaintext.is_empty() {
         return Err(KeyAgreementError::Kw(
             "plaintext length must be a positive multiple of 8".into(),
         ));
@@ -240,7 +240,7 @@ fn aes_key_unwrap(kek: &[u8], wrapped: &[u8]) -> Result<Vec<u8>, KeyAgreementErr
     use aes::Aes256;
     use aes::cipher::generic_array::GenericArray;
     use aes::cipher::{BlockDecrypt, KeyInit};
-    if wrapped.len() % 8 != 0 || wrapped.len() < 24 {
+    if !wrapped.len().is_multiple_of(8) || wrapped.len() < 24 {
         return Err(KeyAgreementError::Kw(
             "wrapped key length must be at least 24 and a multiple of 8".into(),
         ));

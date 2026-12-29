@@ -580,8 +580,8 @@ mod tests {
         let _ = render(&platform_ctx()).unwrap();
         let snap = history_store().lock().unwrap().snapshot();
         // Every axis recorded one sample after a single render.
-        assert!(snap.series_for("structural").len() >= 1);
-        assert!(snap.series_for("accessibility").len() >= 1);
+        assert!(!snap.series_for("structural").is_empty());
+        assert!(!snap.series_for("accessibility").is_empty());
     }
 
     #[test]

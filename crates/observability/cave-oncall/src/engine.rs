@@ -179,7 +179,7 @@ pub fn upcoming_shifts(
                 is_override: false,
             });
 
-            current_time = current_time + shift_duration;
+            current_time += shift_duration;
         }
     }
 
@@ -207,7 +207,7 @@ pub fn evaluate_silences(alert: &Alert, silences: &[Silence], at: DateTime<Utc>)
         // All matchers must match the alert's labels
         s.matcher
             .iter()
-            .all(|(key, value)| alert.labels.get(key).map_or(false, |v| v == value))
+            .all(|(key, value)| alert.labels.get(key) == Some(value))
     })
 }
 
@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn test_current_oncall_with_override() {
         let schedule = sample_schedule();
-        let rotation = sample_rotation();
+        let _rotation = sample_rotation();
         let now = Utc::now();
         let override_shift = ShiftOverride {
             id: Uuid::new_v4(),

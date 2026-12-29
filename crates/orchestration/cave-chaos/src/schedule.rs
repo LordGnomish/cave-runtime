@@ -108,7 +108,7 @@ pub fn cron_field_matches(field: &CronField, value: u32) -> bool {
     match field {
         CronField::Wildcard => true,
         CronField::Exact(v) => *v == value,
-        CronField::Step(step) => value % step == 0,
+        CronField::Step(step) => value.is_multiple_of(*step),
         CronField::Range(lo, hi) => value >= *lo && value <= *hi,
         CronField::List(vals) => vals.contains(&value),
     }
@@ -231,7 +231,7 @@ pub fn next_cron_run(expr: &str, after: &DateTime<Utc>) -> Result<DateTime<Utc>,
         {
             return Ok(candidate);
         }
-        candidate = candidate + chrono::Duration::minutes(1);
+        candidate += chrono::Duration::minutes(1);
     }
     Err(format!(
         "no matching time found within 366 days for cron '{}'",
@@ -255,10 +255,10 @@ pub fn should_run(sched: &ExperimentSchedule, now: &DateTime<Utc>) -> ScheduledR
     if !sched.enabled {
         return ScheduledRunDecision::Skip;
     }
-    if let Some(max) = sched.max_runs {
-        if sched.run_count >= max {
-            return ScheduledRunDecision::Exhausted;
-        }
+    if let Some(max) = sched.max_runs
+        && sched.run_count >= max
+    {
+        return ScheduledRunDecision::Exhausted;
     }
     // If already ran this minute, skip
     if let Some(last_run) = sched.last_run {

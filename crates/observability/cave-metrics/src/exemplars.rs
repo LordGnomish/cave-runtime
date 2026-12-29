@@ -269,7 +269,7 @@ mod tests {
             h.observe(3.0); // bucket idx=1 → (2,4]
         }
         let q = h.quantile(0.5);
-        assert!(q >= 2.0 && q <= 4.0, "got q={}", q);
+        assert!((2.0..=4.0).contains(&q), "got q={}", q);
     }
 
     #[test]

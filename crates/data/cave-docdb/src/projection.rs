@@ -11,15 +11,15 @@ pub fn apply_projection(doc: &Document, projection: Option<&Document>) -> Docume
         Some(proj) => {
             let mut has_includes = false;
 
-            for (_key, value) in proj {
+            for value in proj.values() {
                 if let Some(num) = value.as_i64() {
                     if num == 1 {
                         has_includes = true;
                     }
-                } else if let Some(b) = value.as_bool() {
-                    if b {
-                        has_includes = true;
-                    }
+                } else if let Some(b) = value.as_bool()
+                    && b
+                {
+                    has_includes = true;
                 }
             }
 
@@ -27,24 +27,22 @@ pub fn apply_projection(doc: &Document, projection: Option<&Document>) -> Docume
                 // Inclusion mode: start empty, add specified fields
                 let mut result = Document::new();
                 for (key, value) in proj {
-                    if let Some(num) = value.as_i64() {
-                        if num == 1 {
-                            if let Some(v) = doc.get(key) {
-                                result.insert(key.clone(), v.clone());
-                            }
-                        }
+                    if let Some(num) = value.as_i64()
+                        && num == 1
+                        && let Some(v) = doc.get(key)
+                    {
+                        result.insert(key.clone(), v.clone());
                     }
                 }
                 // Always include _id unless explicitly excluded
-                if !proj.contains_key("_id")
+                if (!proj.contains_key("_id")
                     || proj
                         .get("_id")
                         .map(|v| v != &Value::Number(0.into()))
-                        .unwrap_or(true)
+                        .unwrap_or(true))
+                    && let Some(id) = doc.get("_id")
                 {
-                    if let Some(id) = doc.get("_id") {
-                        result.insert("_id".to_string(), id.clone());
-                    }
+                    result.insert("_id".to_string(), id.clone());
                 }
                 result
             } else {

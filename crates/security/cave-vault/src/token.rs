@@ -276,10 +276,10 @@ impl TokenStore {
         {
             policies.push("default".to_string());
         }
-        if policies.is_empty() {
-            if let Some(p) = parent {
-                policies = p.policies.clone();
-            }
+        if policies.is_empty()
+            && let Some(p) = parent
+        {
+            policies = p.policies.clone();
         }
 
         let positive = |time: &Option<String>| {

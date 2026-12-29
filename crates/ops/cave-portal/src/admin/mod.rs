@@ -567,8 +567,7 @@ async fn compliance_detail_handler(
     ctx.require_persona(Persona::PlatformAdmin)
         .map_err(err_to_response)?;
     let root = compliance::workspace_root();
-    let detail =
-        compliance::build_crate_detail(&root, &crate_name).map_err(|e| err_to_response(e))?;
+    let detail = compliance::build_crate_detail(&root, &crate_name).map_err(err_to_response)?;
     compliance::render_detail(&detail, &ctx)
         .map(Html)
         .map_err(err_to_response)

@@ -60,7 +60,7 @@ pub const HIGH_PRIORITY_MODULES: &[&str] = &[
 
 /// Returns `true` if the given `cave_module` is on the high-priority list.
 pub fn is_high_priority(cave_module: &str) -> bool {
-    HIGH_PRIORITY_MODULES.iter().any(|m| *m == cave_module)
+    HIGH_PRIORITY_MODULES.contains(&cave_module)
 }
 
 #[cfg(test)]

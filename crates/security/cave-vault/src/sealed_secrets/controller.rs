@@ -41,10 +41,10 @@ impl KeyStore {
         let id = entry.id.clone();
         self.entries.insert(id.clone(), entry);
         if current {
-            if let Some(prev) = self.current_id.take() {
-                if let Some(p) = self.entries.get_mut(&prev) {
-                    p.deprecated = true;
-                }
+            if let Some(prev) = self.current_id.take()
+                && let Some(p) = self.entries.get_mut(&prev)
+            {
+                p.deprecated = true;
             }
             self.current_id = Some(id);
         }

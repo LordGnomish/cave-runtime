@@ -39,21 +39,21 @@ impl Db {
 
     /// Get a key if it exists and is not expired. Removes expired key lazily.
     pub fn get(&mut self, key: &[u8]) -> Option<&Entry> {
-        if let Some(entry) = self.keys.get(key) {
-            if entry.is_expired() {
-                self.keys.remove(key);
-                return None;
-            }
+        if let Some(entry) = self.keys.get(key)
+            && entry.is_expired()
+        {
+            self.keys.remove(key);
+            return None;
         }
         self.keys.get(key)
     }
 
     pub fn get_mut(&mut self, key: &[u8]) -> Option<&mut Entry> {
-        if let Some(entry) = self.keys.get(key) {
-            if entry.is_expired() {
-                self.keys.remove(key);
-                return None;
-            }
+        if let Some(entry) = self.keys.get(key)
+            && entry.is_expired()
+        {
+            self.keys.remove(key);
+            return None;
         }
         self.keys.get_mut(key)
     }

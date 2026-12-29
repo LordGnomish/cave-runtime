@@ -52,7 +52,7 @@ fn visit_rs(dir: &std::path::Path, missing: &mut Vec<String>) {
             let path = entry.path();
             if path.is_dir() {
                 visit_rs(&path, missing);
-            } else if path.extension().map_or(false, |e| e == "rs") {
+            } else if path.extension().is_some_and(|e| e == "rs") {
                 let contents = fs::read_to_string(&path).unwrap_or_default();
                 if !contents.contains("SPDX-License-Identifier") {
                     missing.push(path.display().to_string());
@@ -116,7 +116,7 @@ fn find_stubs(dir: &std::path::Path, stubs: &mut Vec<String>) {
             let path = entry.path();
             if path.is_dir() {
                 find_stubs(&path, stubs);
-            } else if path.extension().map_or(false, |e| e == "rs") {
+            } else if path.extension().is_some_and(|e| e == "rs") {
                 let contents = fs::read_to_string(&path).unwrap_or_default();
                 if contents.contains("unimplemented!") || contents.contains("todo!()") {
                     stubs.push(path.display().to_string());
@@ -154,8 +154,7 @@ fn gate7_upstream_version() {
     // Accept vX.Y.Z or X.Y.Z
     assert!(
         !version.is_empty()
-            && (version.starts_with('v')
-                || version.chars().next().map_or(false, |c| c.is_numeric())),
+            && (version.starts_with('v') || version.chars().next().is_some_and(|c| c.is_numeric())),
         "G7 FAIL: [upstream].version looks wrong: {:?}",
         version
     );

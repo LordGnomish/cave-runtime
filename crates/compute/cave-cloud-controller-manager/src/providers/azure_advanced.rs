@@ -280,13 +280,13 @@ impl PrivateClusterConfig {
         if !self.enable_private_cluster {
             return Ok(());
         }
-        if let PrivateDnsZoneMode::Custom(zone) = &self.private_dns_zone {
-            if !zone.starts_with("/subscriptions/") {
-                return Err(CloudError::InvalidConfig {
-                    provider: ProviderName::Azure,
-                    reason: format!("private DNS zone {zone:?} must be an ARM resource id"),
-                });
-            }
+        if let PrivateDnsZoneMode::Custom(zone) = &self.private_dns_zone
+            && !zone.starts_with("/subscriptions/")
+        {
+            return Err(CloudError::InvalidConfig {
+                provider: ProviderName::Azure,
+                reason: format!("private DNS zone {zone:?} must be an ARM resource id"),
+            });
         }
         if matches!(self.private_dns_zone, PrivateDnsZoneMode::None) && self.enable_public_fqdn {
             return Err(CloudError::InvalidConfig {

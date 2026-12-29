@@ -43,19 +43,19 @@ impl PassiveScanRule for InfoDisclosureRule {
 
     fn scan(&self, _req: &HttpRequest, resp: &HttpResponse) -> Vec<Alert> {
         let mut alerts = Vec::new();
-        if let Some(server) = resp.headers.first("Server") {
-            if has_version(server) {
-                alerts.push(Alert {
-                    name: "Server Banner Disclosure".to_string(),
-                    risk: RiskLevel::Informational,
-                    cwe_id: 200,
-                    url: String::new(),
-                    description: format!("Response advertises server: {}", server),
-                    solution: "Strip the Server header or drop the version suffix.".to_string(),
-                    evidence: Some(server.to_string()),
-                    plugin_id: 10036,
-                });
-            }
+        if let Some(server) = resp.headers.first("Server")
+            && has_version(server)
+        {
+            alerts.push(Alert {
+                name: "Server Banner Disclosure".to_string(),
+                risk: RiskLevel::Informational,
+                cwe_id: 200,
+                url: String::new(),
+                description: format!("Response advertises server: {}", server),
+                solution: "Strip the Server header or drop the version suffix.".to_string(),
+                evidence: Some(server.to_string()),
+                plugin_id: 10036,
+            });
         }
         if let Some(xp) = resp.headers.first("X-Powered-By") {
             alerts.push(Alert {

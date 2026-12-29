@@ -216,7 +216,7 @@ mod tests {
     fn test_create_namespaces() {
         let config = NamespaceConfig::default();
         let ns = create_namespaces(&config).unwrap();
-        assert_eq!(ns.config.pid, true);
+        assert!(ns.config.pid);
     }
 
     #[test]

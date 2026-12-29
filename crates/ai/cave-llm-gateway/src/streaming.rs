@@ -71,7 +71,7 @@ mod tests {
     #[test]
     fn chunk_to_sse_is_valid_json() {
         let chunk = ChatCompletionChunk::content_delta("id-1", "gpt-4o", "hi");
-        let event = chunk_to_sse_event(&chunk).unwrap();
+        let _event = chunk_to_sse_event(&chunk).unwrap();
         // If we can serialize the chunk, the event should be fine
         let json = serde_json::to_string(&chunk).unwrap();
         assert!(json.contains("chat.completion.chunk"));

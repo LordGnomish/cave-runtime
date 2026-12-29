@@ -83,7 +83,7 @@ impl GatewayPlugin for FileLogPlugin {
 
     async fn log(&self, ctx: &PluginCtx, config: &Value) {
         let path = config["path"].as_str().unwrap_or("/tmp/cave-gateway.log");
-        let reopen = config["reopen"].as_bool().unwrap_or(false);
+        let _reopen = config["reopen"].as_bool().unwrap_or(false);
         let payload = build_log_entry(ctx).to_string();
 
         // Async file write

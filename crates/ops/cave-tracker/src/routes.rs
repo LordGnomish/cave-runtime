@@ -1260,10 +1260,10 @@ async fn list_sprints(
         .sprints
         .values()
         .filter(|s| {
-            if let Some(pid) = query.project_id {
-                if s.project_id != pid {
-                    return false;
-                }
+            if let Some(pid) = query.project_id
+                && s.project_id != pid
+            {
+                return false;
             }
             if let Some(ref st) = query.state {
                 let matches = match st.as_str() {
@@ -1681,15 +1681,15 @@ async fn get_activity(
         .activity_events
         .iter()
         .filter(|e| {
-            if let Some(pid) = query.project_id {
-                if e.project_id != Some(pid) {
-                    return false;
-                }
+            if let Some(pid) = query.project_id
+                && e.project_id != Some(pid)
+            {
+                return false;
             }
-            if let Some(iid) = query.issue_id {
-                if e.issue_id != Some(iid) {
-                    return false;
-                }
+            if let Some(iid) = query.issue_id
+                && e.issue_id != Some(iid)
+            {
+                return false;
             }
             true
         })
@@ -1709,15 +1709,16 @@ async fn get_notifications(
         .notifications
         .iter()
         .filter(|n| {
-            if let Some(ref r) = query.recipient {
-                if &n.recipient != r {
-                    return false;
-                }
+            if let Some(ref r) = query.recipient
+                && &n.recipient != r
+            {
+                return false;
             }
-            if let Some(unread_only) = query.unread_only {
-                if unread_only && n.read {
-                    return false;
-                }
+            if let Some(unread_only) = query.unread_only
+                && unread_only
+                && n.read
+            {
+                return false;
             }
             true
         })

@@ -62,10 +62,10 @@ pub fn evaluate(sa: &ServiceAccountSnapshot, observed: &[TokenSecret]) -> TokenA
         if s.namespace != sa.namespace {
             continue;
         }
-        if let Some(uid) = &s.annotated_uid {
-            if uid != &sa.uid {
-                return TokenAction::DeleteStale;
-            }
+        if let Some(uid) = &s.annotated_uid
+            && uid != &sa.uid
+        {
+            return TokenAction::DeleteStale;
         }
     }
     // Look for a fresh secret for this SA.

@@ -161,30 +161,28 @@ impl HarborAuthBridge {
                 tenant_id: t,
                 project_id: p,
             } = &b.scope
+                && t == tenant_id
+                && p == project
+                && let Some(r) = HarborRole::from_cave_role(&b.role)
             {
-                if t == tenant_id && p == project {
-                    if let Some(r) = HarborRole::from_cave_role(&b.role) {
-                        return Some(r);
-                    }
-                }
+                return Some(r);
             }
         }
         // 2) tenant-scope match
         for b in &user_bindings {
-            if let BindingScope::Tenant { tenant_id: t } = &b.scope {
-                if t == tenant_id {
-                    if let Some(r) = HarborRole::from_cave_role(&b.role) {
-                        return Some(r);
-                    }
-                }
+            if let BindingScope::Tenant { tenant_id: t } = &b.scope
+                && t == tenant_id
+                && let Some(r) = HarborRole::from_cave_role(&b.role)
+            {
+                return Some(r);
             }
         }
         // 3) platform-scope match
         for b in &user_bindings {
-            if matches!(b.scope, BindingScope::Platform) {
-                if let Some(r) = HarborRole::from_cave_role(&b.role) {
-                    return Some(r);
-                }
+            if matches!(b.scope, BindingScope::Platform)
+                && let Some(r) = HarborRole::from_cave_role(&b.role)
+            {
+                return Some(r);
             }
         }
         None
@@ -193,7 +191,7 @@ impl HarborAuthBridge {
     /// True when `uid` may perform `action` on `project`.
     pub fn may(&self, uid: Uuid, tenant_id: &str, project: &str, action: &str) -> bool {
         match self.resolve_project_role(uid, tenant_id, project) {
-            Some(role) => role.allowed_actions().iter().any(|a| *a == action),
+            Some(role) => role.allowed_actions().contains(&action),
             None => false,
         }
     }

@@ -41,7 +41,7 @@ pub fn apply_update(doc: &mut Document, update: &Document) -> Result<(), String>
                         for (k, v) in obj {
                             let mut arr = doc
                                 .get(k)
-                                .and_then(|val| val.as_array().map(|a| a.clone()))
+                                .and_then(|val| val.as_array().cloned())
                                 .unwrap_or_default();
                             arr.push(v.clone());
                             doc.insert(k.clone(), Value::Array(arr));
@@ -64,7 +64,7 @@ pub fn apply_update(doc: &mut Document, update: &Document) -> Result<(), String>
                         for (k, v) in obj {
                             let mut arr = doc
                                 .get(k)
-                                .and_then(|val| val.as_array().map(|a| a.clone()))
+                                .and_then(|val| val.as_array().cloned())
                                 .unwrap_or_default();
                             if !arr.contains(v) {
                                 arr.push(v.clone());
@@ -76,10 +76,10 @@ pub fn apply_update(doc: &mut Document, update: &Document) -> Result<(), String>
                 "$rename" => {
                     if let Some(obj) = value.as_object() {
                         for (old_name, new_name_val) in obj {
-                            if let Some(new_name) = new_name_val.as_str() {
-                                if let Some(val) = doc.remove(old_name) {
-                                    doc.insert(new_name.to_string(), val);
-                                }
+                            if let Some(new_name) = new_name_val.as_str()
+                                && let Some(val) = doc.remove(old_name)
+                            {
+                                doc.insert(new_name.to_string(), val);
                             }
                         }
                     }

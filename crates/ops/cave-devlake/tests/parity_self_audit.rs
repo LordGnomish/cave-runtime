@@ -60,7 +60,7 @@ fn g3_honest_ratio_present_and_valid() {
             let rhs_clean = rhs.split('#').next().unwrap_or(rhs).trim();
             let val: f64 = rhs_clean.parse().expect("honest_ratio not a float");
             assert!(
-                val >= 0.0 && val <= 1.0,
+                (0.0..=1.0).contains(&val),
                 "G3: honest_ratio out of range: {val}"
             );
         }
@@ -205,7 +205,7 @@ fn walkdir_rs(dir: &PathBuf) -> Vec<PathBuf> {
             let path = entry.path();
             if path.is_dir() {
                 out.extend(walkdir_rs(&path));
-            } else if path.extension().map_or(false, |e| e == "rs") {
+            } else if path.extension().is_some_and(|e| e == "rs") {
                 out.push(path);
             }
         }

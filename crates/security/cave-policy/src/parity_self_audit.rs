@@ -225,14 +225,14 @@ fn gate_rollup_consistency() {
                 .trim()
                 .parse()
                 .unwrap_or(0);
-        } else if let Some(rhs) = t.strip_prefix("total") {
-            if !t.starts_with("total_") {
-                total = rhs
-                    .trim_start_matches([' ', '='])
-                    .trim()
-                    .parse()
-                    .unwrap_or(0);
-            }
+        } else if let Some(rhs) = t.strip_prefix("total")
+            && !t.starts_with("total_")
+        {
+            total = rhs
+                .trim_start_matches([' ', '='])
+                .trim()
+                .parse()
+                .unwrap_or(0);
         }
     }
     assert_eq!(m + p + s + u, total, "rollup: components must sum to total");

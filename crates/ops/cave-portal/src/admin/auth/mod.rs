@@ -62,7 +62,7 @@ pub fn group_by_realm(rows: &[AuthSession]) -> Vec<(String, Vec<AuthSession>)> {
 /// Sessions whose `expires_unix < now` are stale and would be filtered
 /// out by Keycloak's own UI. Surfaced separately so an operator can
 /// see lingering dead sessions.
-pub fn expired_before<'a>(rows: &'a [AuthSession], now: i64) -> Vec<&'a AuthSession> {
+pub fn expired_before(rows: &[AuthSession], now: i64) -> Vec<&AuthSession> {
     rows.iter().filter(|s| s.expires_unix < now).collect()
 }
 

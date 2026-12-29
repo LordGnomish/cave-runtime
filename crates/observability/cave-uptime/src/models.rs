@@ -106,7 +106,7 @@ mod tests {
         let result = make_result(id, false, 0);
         let json = serde_json::to_string(&result).unwrap();
         let decoded: ProbeResult = serde_json::from_str(&json).unwrap();
-        assert_eq!(decoded.success, false);
+        assert!(!decoded.success);
         assert!(decoded.error.is_some());
     }
 

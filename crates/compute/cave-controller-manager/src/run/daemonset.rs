@@ -494,10 +494,10 @@ impl Round<'_> {
                 gone.push(p);
             }
         }
-        if let (Some(new), Some(old)) = (new, old) {
-            if !is_ready(&old) || is_available(&new, self.min_ready()) {
-                gone.push(old);
-            }
+        if let (Some(new), Some(old)) = (new, old)
+            && (!is_ready(&old) || is_available(&new, self.min_ready()))
+        {
+            gone.push(old);
         }
     }
 

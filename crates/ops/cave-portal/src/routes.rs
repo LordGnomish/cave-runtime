@@ -173,7 +173,7 @@ fn adr_num_from_filename(fname: &str) -> Option<u64> {
 fn adr_title_from_filename(fname: &str) -> String {
     fname
         .strip_prefix("ADR-")
-        .and_then(|s| s.splitn(2, '_').nth(1))
+        .and_then(|s| s.split_once('_').map(|x| x.1))
         .map(|s| s.trim_end_matches(".md").replace('_', " "))
         .unwrap_or_else(|| fname.to_string())
 }

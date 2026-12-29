@@ -413,9 +413,7 @@ fn build_ndjson_stream<T>(response: reqwest::Response) -> impl Stream<Item = Oll
 where
     T: for<'de> Deserialize<'de> + Send,
 {
-    let byte_stream = response
-        .bytes_stream()
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e));
+    let byte_stream = response.bytes_stream().map_err(std::io::Error::other);
 
     let reader = StreamReader::new(byte_stream);
     let framed = FramedRead::new(reader, LinesCodec::new());

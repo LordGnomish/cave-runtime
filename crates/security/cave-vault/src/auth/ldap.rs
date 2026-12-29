@@ -164,7 +164,7 @@ pub async fn create_user_policy(
     store.users.insert(
         username.clone(),
         LdapUser {
-            username: username,
+            username,
             policies,
             groups: body.groups.unwrap_or_default(),
         },

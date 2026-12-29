@@ -118,10 +118,10 @@ async fn sync(ctx: &Ctx, k: &str, q: &WorkQueue<String>) -> Result {
     let jobs: Vec<Arc<Job>> = ctx.s.jobs.owned_by(cron.uid());
     clean(ctx, &mut c, &jobs).await;
     let r = run(ctx, &mut c, &jobs, q).await;
-    if active(&mut c).is_empty() {
-        if let Some(s) = &mut c.status {
-            s.active = None;
-        }
+    if active(&mut c).is_empty()
+        && let Some(s) = &mut c.status
+    {
+        s.active = None;
     }
     let status = |c: &CronJob| -> CronJobStatus { c.status.clone().unwrap_or_default() };
     if status(&c) != status(&cron) {
@@ -256,10 +256,10 @@ async fn run(ctx: &Ctx, c: &mut CronJob, jobs: &[Arc<Job>], q: &WorkQueue<String
         }
         Some("Replace") => {
             for r in active(c).clone() {
-                if let Some(j) = jobs.iter().find(|j| j.metadata.uid == r.uid) {
-                    if !delete(ctx, c, j).await {
-                        return Err(Error::Other("the running job could not be replaced".into()));
-                    }
+                if let Some(j) = jobs.iter().find(|j| j.metadata.uid == r.uid)
+                    && !delete(ctx, c, j).await
+                {
+                    return Err(Error::Other("the running job could not be replaced".into()));
                 }
             }
         }

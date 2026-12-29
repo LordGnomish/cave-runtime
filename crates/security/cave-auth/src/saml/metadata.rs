@@ -235,10 +235,10 @@ impl EntityDescriptor {
                         }
                         "X509Certificate" if in_key_descriptor && has_content => {
                             let value = element_text.read(&mut reader).map_err(SamlError::Parse)?;
-                            if let Some(v) = value {
-                                if key_descriptor_use.as_deref() != Some("encryption") {
-                                    signing_cert_b64 = Some(v.trim().to_string());
-                                }
+                            if let Some(v) = value
+                                && key_descriptor_use.as_deref() != Some("encryption")
+                            {
+                                signing_cert_b64 = Some(v.trim().to_string());
                             }
                         }
                         "SingleSignOnService" | "AssertionConsumerService" => {

@@ -269,7 +269,7 @@ mod tests {
         let mut codec = PgWireCodec::with_limit(64);
         codec.advance_to_regular();
         let mut buf = BytesMut::new();
-        buf.extend_from_slice(&[b'Q']);
+        buf.extend_from_slice(b"Q");
         buf.extend_from_slice(&1_000_000u32.to_be_bytes());
         match codec.decode(&mut buf) {
             Err(FrameError::Limit { .. }) => {}

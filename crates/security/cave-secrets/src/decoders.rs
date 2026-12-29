@@ -111,10 +111,10 @@ fn tokenize_for_base64(line: &str) -> Vec<&str> {
             _ => {}
         }
     }
-    if let Some(s) = start {
-        if line.len() - s >= MIN_BASE64_LEN {
-            out.push(&line[s..]);
-        }
+    if let Some(s) = start
+        && line.len() - s >= MIN_BASE64_LEN
+    {
+        out.push(&line[s..]);
     }
     out
 }

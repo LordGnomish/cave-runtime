@@ -219,7 +219,7 @@ mod tests {
     fn pg_partial_payload_returns_none() {
         // Announce 9 bytes of payload but only deliver 3.
         let mut buf = BytesMut::new();
-        buf.extend_from_slice(&[b'Q']);
+        buf.extend_from_slice(b"Q");
         buf.extend_from_slice(&13u32.to_be_bytes()); // length = 4 + 9
         buf.extend_from_slice(b"SEL");
         let snapshot = buf.clone();
@@ -282,7 +282,7 @@ mod tests {
     #[test]
     fn frame_exceeding_max_returns_limit() {
         let mut buf = BytesMut::new();
-        buf.extend_from_slice(&[b'Q']);
+        buf.extend_from_slice(b"Q");
         buf.extend_from_slice(&1_000_000u32.to_be_bytes());
         let spec = LengthSpec::postgres_v3(1024);
         match try_read_length_prefixed(&mut buf, &spec) {
@@ -298,7 +298,7 @@ mod tests {
     fn announced_length_below_header_is_invalid() {
         // PG: length must be at least 4 (length covers itself).
         let mut buf = BytesMut::new();
-        buf.extend_from_slice(&[b'Q']);
+        buf.extend_from_slice(b"Q");
         buf.extend_from_slice(&3u32.to_be_bytes()); // length=3 < length_size(4)
         let spec = LengthSpec::postgres_v3(64);
         assert!(matches!(

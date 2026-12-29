@@ -67,7 +67,7 @@ fn tokenize(src: &str) -> Vec<(usize, String)> {
                 }
                 let quote = ch;
                 iter.next();
-                while let Some(c) = iter.next() {
+                for c in iter.by_ref() {
                     if c == quote {
                         break;
                     }

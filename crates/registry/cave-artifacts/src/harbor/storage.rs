@@ -803,10 +803,10 @@ impl RegistryStorage {
         for digest in manifest_digests {
             for ((of, d), entry) in &idx.by_digest {
                 if d == &digest && repo.is_none_or(|repo| repo == of) {
-                    if let Some(filter) = artifact_type_filter {
-                        if entry.artifact_type.as_deref() != Some(filter) {
-                            continue;
-                        }
+                    if let Some(filter) = artifact_type_filter
+                        && entry.artifact_type.as_deref() != Some(filter)
+                    {
+                        continue;
                     }
                     descriptors.push(Descriptor {
                         media_type: entry.content_type.clone(),

@@ -128,10 +128,10 @@ impl RequestLogger {
 
     fn insert(&self, log: RequestLog) -> String {
         // Evict oldest if over limit
-        if self.logs.len() >= self.max_entries {
-            if let Some(old_key) = self.logs.iter().next().map(|e| e.key().clone()) {
-                self.logs.remove(&old_key);
-            }
+        if self.logs.len() >= self.max_entries
+            && let Some(old_key) = self.logs.iter().next().map(|e| e.key().clone())
+        {
+            self.logs.remove(&old_key);
         }
 
         // Increment consumer counter

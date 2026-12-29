@@ -403,14 +403,14 @@ impl TransactionMetadataStore {
         let expired = self.timeouts.poll_expired(now_ms);
         let mut aborted = Vec::new();
         for id in expired {
-            if let Some(meta) = self.txns.get_mut(&id.least_sig_bits()) {
-                if meta.status() == TxnStatus::Open {
-                    // Timeout-driven abort: bump timed_out at the Aborting step.
-                    let _ = meta.update_txn_status(TxnStatus::Aborting, TxnStatus::Open);
-                    self.stats.timed_out += 1;
-                    let _ = meta.update_txn_status(TxnStatus::Aborted, TxnStatus::Aborting);
-                    aborted.push(id);
-                }
+            if let Some(meta) = self.txns.get_mut(&id.least_sig_bits())
+                && meta.status() == TxnStatus::Open
+            {
+                // Timeout-driven abort: bump timed_out at the Aborting step.
+                let _ = meta.update_txn_status(TxnStatus::Aborting, TxnStatus::Open);
+                self.stats.timed_out += 1;
+                let _ = meta.update_txn_status(TxnStatus::Aborted, TxnStatus::Aborting);
+                aborted.push(id);
             }
         }
         aborted

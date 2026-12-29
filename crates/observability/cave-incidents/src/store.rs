@@ -48,8 +48,8 @@ impl IncidentStore {
 
     pub fn update(&self, incident: Incident) -> bool {
         let mut map = self.incidents.write().unwrap();
-        if map.contains_key(&incident.id) {
-            map.insert(incident.id, incident);
+        if let std::collections::hash_map::Entry::Occupied(mut e) = map.entry(incident.id) {
+            e.insert(incident);
             true
         } else {
             false
@@ -172,8 +172,8 @@ impl IncidentStore {
 
     pub fn update_postmortem(&self, pm: PostMortem) -> bool {
         let mut map = self.postmortems.write().unwrap();
-        if map.contains_key(&pm.id) {
-            map.insert(pm.id, pm);
+        if let std::collections::hash_map::Entry::Occupied(mut e) = map.entry(pm.id) {
+            e.insert(pm);
             true
         } else {
             false

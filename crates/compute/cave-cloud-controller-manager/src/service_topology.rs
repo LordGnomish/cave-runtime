@@ -167,12 +167,11 @@ pub fn select_targets(
         if !serving {
             continue;
         }
-        if local_only {
-            if let Some(z) = caller_zone {
-                if !e.hints.matches_zone(z) {
-                    continue;
-                }
-            }
+        if local_only
+            && let Some(z) = caller_zone
+            && !e.hints.matches_zone(z)
+        {
+            continue;
         }
         for a in &e.addresses {
             if !out.contains(a) {

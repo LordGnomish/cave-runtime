@@ -227,7 +227,7 @@ fn g8_module_name_is_slo() {
 #[test]
 fn g8_store_list_by_status_filters_correctly() {
     let store = SloStore::new();
-    let mut s1 = SLO {
+    let s1 = SLO {
         id: Uuid::new_v4(),
         name: "ok-slo".into(),
         description: "d".into(),
@@ -238,7 +238,7 @@ fn g8_store_list_by_status_filters_correctly() {
         current_sli: 99.95,
         status: SloStatus::Ok,
     };
-    let mut s2 = SLO {
+    let s2 = SLO {
         id: Uuid::new_v4(),
         name: "breached-slo".into(),
         description: "d".into(),
@@ -270,7 +270,7 @@ fn parse_toml_u32(s: &str, key: &str) -> u32 {
     for line in s.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with(key) && trimmed.contains('=') {
-            let val = trimmed.splitn(2, '=').nth(1).unwrap_or("").trim();
+            let val = trimmed.split_once('=').map(|x| x.1).unwrap_or("").trim();
             if let Ok(n) = val.parse::<u32>() {
                 return n;
             }
@@ -283,7 +283,7 @@ fn parse_toml_f64(s: &str, key: &str) -> f64 {
     for line in s.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with(key) && trimmed.contains('=') {
-            let val = trimmed.splitn(2, '=').nth(1).unwrap_or("").trim();
+            let val = trimmed.split_once('=').map(|x| x.1).unwrap_or("").trim();
             // strip inline comment
             let val = val.split('#').next().unwrap_or(val).trim();
             if let Ok(f) = val.parse::<f64>() {

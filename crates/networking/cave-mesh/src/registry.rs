@@ -89,15 +89,14 @@ impl ServiceRegistry {
     ) {
         let key = Self::svc_key(namespace, service_name);
         let mut map = self.inner.write().unwrap();
-        if let Some(record) = map.get_mut(&key) {
-            if let Some(e) = record
+        if let Some(record) = map.get_mut(&key)
+            && let Some(e) = record
                 .endpoints
                 .iter_mut()
                 .find(|e| e.address == addr && e.port == port)
-            {
-                e.health = status;
-                e.last_checked = chrono::Utc::now();
-            }
+        {
+            e.health = status;
+            e.last_checked = chrono::Utc::now();
         }
     }
 
@@ -158,13 +157,12 @@ impl ServiceRegistry {
                     if healthy_only && e.health == HealthStatus::Unhealthy {
                         return false;
                     }
-                    if let Some(sel) = subset_labels {
-                        if !sel
+                    if let Some(sel) = subset_labels
+                        && !sel
                             .iter()
                             .all(|(k, v)| e.labels.get(k).map(|vv| vv == v).unwrap_or(false))
-                        {
-                            return false;
-                        }
+                    {
+                        return false;
                     }
                     true
                 })

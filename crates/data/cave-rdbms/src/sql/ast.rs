@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn test_binary_op_types() {
-        let ops = vec![BinaryOp::Eq, BinaryOp::Add, BinaryOp::And, BinaryOp::Like];
+        let ops = [BinaryOp::Eq, BinaryOp::Add, BinaryOp::And, BinaryOp::Like];
         assert_eq!(ops.len(), 4);
     }
 

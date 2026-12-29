@@ -253,14 +253,15 @@ impl CloudVolume for AzureDiskCloudVolume {
         {
             return Ok(());
         }
-        if let Some(existing) = rec.attached_to.as_deref() {
-            if rec.state == VolumeState::Attached && existing != node_id.as_str() {
-                return Err(VolumeError::AttachConflict {
-                    volume: volume_id.clone(),
-                    existing: existing.to_string(),
-                    requested: node_id.clone(),
-                });
-            }
+        if let Some(existing) = rec.attached_to.as_deref()
+            && rec.state == VolumeState::Attached
+            && existing != node_id.as_str()
+        {
+            return Err(VolumeError::AttachConflict {
+                volume: volume_id.clone(),
+                existing: existing.to_string(),
+                requested: node_id.clone(),
+            });
         }
         rec.state = VolumeState::Attaching;
         rec.attached_to = Some(node_id.clone());

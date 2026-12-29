@@ -69,10 +69,10 @@ impl HealthRegistry {
     }
 
     pub fn is_healthy(&self, upstream_id: Uuid, target_id: Uuid) -> bool {
-        if let Some(up) = self.states.get(&upstream_id) {
-            if let Some(t) = up.get(&target_id) {
-                return t.status != HealthStatus::Unhealthy;
-            }
+        if let Some(up) = self.states.get(&upstream_id)
+            && let Some(t) = up.get(&target_id)
+        {
+            return t.status != HealthStatus::Unhealthy;
         }
         true // unknown = assume healthy
     }
@@ -90,9 +90,9 @@ impl HealthRegistry {
         if !passive.enabled {
             return;
         }
-        self.states.entry(upstream_id).or_insert_with(DashMap::new);
+        self.states.entry(upstream_id).or_default();
         let up = self.states.get(&upstream_id).unwrap();
-        let mut entry = up.entry(target_id).or_insert_with(TargetState::default);
+        let mut entry = up.entry(target_id).or_default();
 
         if is_timeout {
             entry.consecutive_timeouts += 1;
@@ -153,9 +153,9 @@ impl HealthRegistry {
 
         let result = client.get(url).send().await;
 
-        self.states.entry(upstream_id).or_insert_with(DashMap::new);
+        self.states.entry(upstream_id).or_default();
         let up = self.states.get(&upstream_id).unwrap();
-        let mut entry = up.entry(target_id).or_insert_with(TargetState::default);
+        let mut entry = up.entry(target_id).or_default();
         entry.last_checked = Some(Instant::now());
 
         match result {
@@ -196,19 +196,19 @@ impl HealthRegistry {
     }
 
     pub fn get_status(&self, upstream_id: Uuid, target_id: Uuid) -> HealthStatus {
-        if let Some(up) = self.states.get(&upstream_id) {
-            if let Some(t) = up.get(&target_id) {
-                return t.status.clone();
-            }
+        if let Some(up) = self.states.get(&upstream_id)
+            && let Some(t) = up.get(&target_id)
+        {
+            return t.status.clone();
         }
         HealthStatus::Unknown
     }
 
     /// Force-set a target healthy/unhealthy (Admin API endpoint).
     pub fn set_status(&self, upstream_id: Uuid, target_id: Uuid, healthy: bool) {
-        self.states.entry(upstream_id).or_insert_with(DashMap::new);
+        self.states.entry(upstream_id).or_default();
         let up = self.states.get(&upstream_id).unwrap();
-        let mut entry = up.entry(target_id).or_insert_with(TargetState::default);
+        let mut entry = up.entry(target_id).or_default();
         entry.status = if healthy {
             HealthStatus::Healthy
         } else {

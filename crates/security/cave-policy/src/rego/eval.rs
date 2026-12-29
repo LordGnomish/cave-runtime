@@ -431,21 +431,21 @@ fn eval_ref(base: &Term, ref_args: &[RefArg], bindings: &Bindings, ctx: &EvalCtx
     // If this is a reference rooted at `data`, try resolving it against
     // the loaded module rules first. OPA semantics say `data.<pkg>.<rule>`
     // evaluates the rule, not the static data document.
-    if let Term::Var(name) = base {
-        if name == "data" {
-            let field_path: Option<Vec<String>> = ref_args
-                .iter()
-                .map(|a| match a {
-                    RefArg::Field(f) => Some(f.clone()),
-                    RefArg::Index(Term::String(s)) => Some(s.clone()),
-                    _ => None,
-                })
-                .collect();
-            if let Some(path) = field_path {
-                if let Some(v) = eval_data_path_as_rule(&path, bindings, ctx) {
-                    return v;
-                }
-            }
+    if let Term::Var(name) = base
+        && name == "data"
+    {
+        let field_path: Option<Vec<String>> = ref_args
+            .iter()
+            .map(|a| match a {
+                RefArg::Field(f) => Some(f.clone()),
+                RefArg::Index(Term::String(s)) => Some(s.clone()),
+                _ => None,
+            })
+            .collect();
+        if let Some(path) = field_path
+            && let Some(v) = eval_data_path_as_rule(&path, bindings, ctx)
+        {
+            return v;
         }
     }
 
@@ -537,11 +537,11 @@ fn eval_call(func: &Term, args: &[Term], bindings: &Bindings, ctx: &EvalCtx) -> 
         "lte" | "<=" => return compare_op_le(&arg_vals),
         "gte" | ">=" => return compare_op_ge(&arg_vals),
         "equal" | "==" => {
-            let eq = arg_vals.get(0) == arg_vals.get(1);
+            let eq = arg_vals.first() == arg_vals.get(1);
             return Value::bool(eq);
         }
         "neq" | "!=" => {
-            let neq = arg_vals.get(0) != arg_vals.get(1);
+            let neq = arg_vals.first() != arg_vals.get(1);
             return Value::bool(neq);
         }
         _ => {}
@@ -636,10 +636,10 @@ fn eval_rule_by_name(name: &str, bindings: &Bindings, ctx: &EvalCtx) -> Value {
     for module in ctx.modules.values() {
         let pkg_prefix = &module.package.path;
         for rule in &module.rules {
-            if rule.head.name == name {
-                if let Some(v) = eval_rule(rule, pkg_prefix, bindings, ctx) {
-                    return v;
-                }
+            if rule.head.name == name
+                && let Some(v) = eval_rule(rule, pkg_prefix, bindings, ctx)
+            {
+                return v;
             }
         }
     }
@@ -715,7 +715,7 @@ fn eval_data_path_as_rule(path: &[String], bindings: &Bindings, ctx: &EvalCtx) -
 fn eval_function_rule(
     func_path: &[String],
     arg_vals: &[Value],
-    bindings: &Bindings,
+    _bindings: &Bindings,
     ctx: &EvalCtx,
 ) -> Value {
     // Check cycle detection

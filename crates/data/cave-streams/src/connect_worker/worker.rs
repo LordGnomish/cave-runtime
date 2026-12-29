@@ -134,10 +134,10 @@ impl Worker {
                 // Pause-aware: skip tasks whose connector is
                 // paused.
                 let connector_name = id.split(':').next().unwrap_or("");
-                if let Some(c) = self.connectors.get(connector_name) {
-                    if c.lifecycle == ConnectorLifecycle::Paused {
-                        continue;
-                    }
+                if let Some(c) = self.connectors.get(connector_name)
+                    && c.lifecycle == ConnectorLifecycle::Paused
+                {
+                    continue;
                 }
                 match runtime.tick() {
                     Ok(n) => {

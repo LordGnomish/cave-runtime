@@ -65,8 +65,8 @@ impl PluginCtx {
         body: Bytes,
         client_ip: String,
     ) -> Self {
-        let query = path.splitn(2, '?').nth(1).unwrap_or("").to_string();
-        let path = path.splitn(2, '?').next().unwrap_or(&path).to_string();
+        let query = path.split_once('?').map(|x| x.1).unwrap_or("").to_string();
+        let path = path.split('?').next().unwrap_or(&path).to_string();
         Self {
             request_id: Uuid::new_v4(),
             method,
@@ -103,22 +103,22 @@ pub trait GatewayPlugin: Send + Sync {
     fn name(&self) -> &'static str;
 
     /// Access phase — authentication, authorization, rate limiting.
-    async fn access(&self, ctx: &mut PluginCtx, config: &Value) -> PluginResult {
+    async fn access(&self, _ctx: &mut PluginCtx, _config: &Value) -> PluginResult {
         PluginResult::Continue
     }
 
     /// Header filter — modify response headers before sending to client.
-    async fn header_filter(&self, ctx: &mut PluginCtx, config: &Value) {
+    async fn header_filter(&self, _ctx: &mut PluginCtx, _config: &Value) {
         // default: no-op
     }
 
     /// Body filter — modify response body.
-    async fn body_filter(&self, ctx: &mut PluginCtx, config: &Value) {
+    async fn body_filter(&self, _ctx: &mut PluginCtx, _config: &Value) {
         // default: no-op
     }
 
     /// Log phase — logging, metrics (always runs).
-    async fn log(&self, ctx: &PluginCtx, config: &Value) {
+    async fn log(&self, _ctx: &PluginCtx, _config: &Value) {
         // default: no-op
     }
 }

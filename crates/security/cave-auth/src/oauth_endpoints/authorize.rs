@@ -386,22 +386,22 @@ pub async fn authorize_post(
 ) -> Response {
     // Hidden form fields override the (often empty) query string.
     let mut q = q.into_authz_request();
-    if let Some(v) = form.get("client_id") {
-        if !v.is_empty() {
-            q.client_id = v.clone();
-            // The form has the parameters of the pushed request.
-            q.request_uri = None;
-        }
+    if let Some(v) = form.get("client_id")
+        && !v.is_empty()
+    {
+        q.client_id = v.clone();
+        // The form has the parameters of the pushed request.
+        q.request_uri = None;
     }
-    if let Some(v) = form.get("redirect_uri") {
-        if !v.is_empty() {
-            q.redirect_uri = v.clone();
-        }
+    if let Some(v) = form.get("redirect_uri")
+        && !v.is_empty()
+    {
+        q.redirect_uri = v.clone();
     }
-    if let Some(v) = form.get("response_type") {
-        if !v.is_empty() {
-            q.response_type = v.clone();
-        }
+    if let Some(v) = form.get("response_type")
+        && !v.is_empty()
+    {
+        q.response_type = v.clone();
     }
     if let Some(v) = form.get("scope") {
         q.scope = Some(v.clone());

@@ -98,8 +98,8 @@ pub fn compute_incremental_plan(
     // entirely at the end of Phase 1) but keep their `to_release` so
     // Phase 2 has the full picture.
     let phase1: Vec<Phase1Member> = phase1
-        .into_iter()
-        .filter_map(|(_, m)| {
+        .into_values()
+        .filter_map(|m| {
             if m.retain.is_empty() && m.to_release.is_empty() {
                 None
             } else {

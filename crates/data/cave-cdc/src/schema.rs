@@ -23,8 +23,10 @@ pub enum SchemaFormat {
 /// Cite: Confluent Schema Registry compatibility levels documentation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum Compatibility {
     None,
+    #[default]
     Backward,
     BackwardTransitive,
     Forward,
@@ -118,12 +120,6 @@ pub struct SchemaRegistry {
     pub compatibility: Compatibility,
     /// (subject, version) → Schema. Versions are 1-based.
     schemas: HashMap<String, Vec<Schema>>,
-}
-
-impl Default for Compatibility {
-    fn default() -> Self {
-        Self::Backward
-    } // Confluent default.
 }
 
 impl SchemaRegistry {

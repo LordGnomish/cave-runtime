@@ -70,7 +70,7 @@ impl Catalog for MemoryCatalog {
                 .cloned()
                 .collect(),
         };
-        out.sort_by(|a, b| a.as_dot().cmp(&b.as_dot()));
+        out.sort_by_key(|a| a.as_dot());
         Ok(out)
     }
 

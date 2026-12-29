@@ -97,16 +97,14 @@ impl ScanParser for SnykParser {
                     }
                     f.vulnerability_ids = cve_list;
                 }
-                if let Some(cwes) = v.identifiers.get("CWE").and_then(|c| c.as_array()) {
-                    if let Some(first) = cwes.iter().filter_map(|c| c.as_str()).next() {
-                        if let Some(n) = first
-                            .to_ascii_uppercase()
-                            .strip_prefix("CWE-")
-                            .and_then(|s| s.parse().ok())
-                        {
-                            f.cwe = Some(n);
-                        }
-                    }
+                if let Some(cwes) = v.identifiers.get("CWE").and_then(|c| c.as_array())
+                    && let Some(first) = cwes.iter().filter_map(|c| c.as_str()).next()
+                    && let Some(n) = first
+                        .to_ascii_uppercase()
+                        .strip_prefix("CWE-")
+                        .and_then(|s| s.parse().ok())
+                {
+                    f.cwe = Some(n);
                 }
                 if let Some(score) = v.epss_details.get("score").and_then(|v| v.as_f64()) {
                     f.epss_score = Some(score as f32);

@@ -403,7 +403,7 @@ mod tests {
         // The simple bind credential carries CONTEXT-SPECIFIC 0
         // tag = 0x80 — search for it in the frame.
         assert!(
-            frame.iter().any(|b| *b == 0x80),
+            frame.contains(&0x80),
             "simple bind must use CONTEXT-SPECIFIC 0 tag"
         );
     }
@@ -419,7 +419,7 @@ mod tests {
             },
         );
         assert!(
-            frame.iter().any(|b| *b == 0xA3),
+            frame.contains(&0xA3),
             "sasl bind must use CONTEXT-SPECIFIC 3 tag"
         );
         // The mechanism name must appear in the frame

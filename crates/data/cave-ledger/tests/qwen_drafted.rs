@@ -20,7 +20,7 @@ mod cycle_1779052669_a3 {
     use std::sync::Arc;
 
     // Helper to create a basic LedgerEntry for testing
-    fn create_test_entry(kind: LedgerEntryKind) -> LedgerEntry {
+    fn create_test_entry(_kind: LedgerEntryKind) -> LedgerEntry {
         // TODO not_yet_exposed: LedgerEntry::new or similar constructor if it exists and is public
         // Since we cannot see the struct fields or constructors in the allowed symbols,
         // we must assume standard construction or use unimplemented! if no public constructor is visible.

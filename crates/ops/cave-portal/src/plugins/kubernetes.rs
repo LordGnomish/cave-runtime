@@ -81,7 +81,7 @@ impl KubeletPanel {
         if self.max_pods == 0 {
             return 0;
         }
-        ((self.pod_count as u32 * 100) / self.max_pods).min(100) as u8
+        ((self.pod_count * 100) / self.max_pods).min(100) as u8
     }
 
     pub fn is_pressured(&self) -> bool {

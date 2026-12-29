@@ -54,7 +54,7 @@ pub fn group_by_repo(rows: &[GitopsApp]) -> Vec<(String, Vec<GitopsApp>)> {
 
 /// Apps whose `synced_at_unix` is at least `cutoff_unix` seconds ago
 /// look stale; Flux flags those in its dashboard.
-pub fn stale_since<'a>(rows: &'a [GitopsApp], stale_cutoff_unix: i64) -> Vec<&'a GitopsApp> {
+pub fn stale_since(rows: &[GitopsApp], stale_cutoff_unix: i64) -> Vec<&GitopsApp> {
     rows.iter()
         .filter(|r| r.synced_at_unix < stale_cutoff_unix)
         .collect()

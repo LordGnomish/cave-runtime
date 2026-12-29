@@ -89,7 +89,7 @@ pub fn map_get_str<'a>(map: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 /// Look up an integer-keyed entry — convenience for COSE_Key.
-pub fn map_get_int<'a>(map: &'a Value, key: i64) -> Option<&'a Value> {
+pub fn map_get_int(map: &Value, key: i64) -> Option<&Value> {
     map_get(map, &Value::Integer(key.into()))
 }
 

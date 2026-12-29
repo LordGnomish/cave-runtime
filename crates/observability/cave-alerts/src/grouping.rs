@@ -190,7 +190,7 @@ mod tests {
         let now = Utc::now();
         let mut state = GroupState::default();
         state.first_seen_at = Some(now);
-        let res = should_notify(&d, &state, &vec!["fp1".into()], now + Duration::seconds(10));
+        let res = should_notify(&d, &state, &["fp1".into()], now + Duration::seconds(10));
         assert_eq!(res, NotifyDecision::Hold);
     }
 
@@ -200,7 +200,7 @@ mod tests {
         let now = Utc::now();
         let mut state = GroupState::default();
         state.first_seen_at = Some(now);
-        let res = should_notify(&d, &state, &vec!["fp1".into()], now + Duration::seconds(31));
+        let res = should_notify(&d, &state, &["fp1".into()], now + Duration::seconds(31));
         assert_eq!(res, NotifyDecision::Send);
     }
 
@@ -216,7 +216,7 @@ mod tests {
         let res = should_notify(
             &d,
             &state,
-            &vec!["fp1".into(), "fp2".into()],
+            &["fp1".into(), "fp2".into()],
             now + Duration::seconds(30),
         );
         assert_eq!(res, NotifyDecision::Hold);
@@ -233,7 +233,7 @@ mod tests {
         let res = should_notify(
             &d,
             &state,
-            &vec!["fp1".into(), "fp2".into()],
+            &["fp1".into(), "fp2".into()],
             now + Duration::minutes(6),
         );
         assert_eq!(res, NotifyDecision::Send);
@@ -247,7 +247,7 @@ mod tests {
         state.last_notified_at = Some(now);
         state.first_seen_at = Some(now - Duration::hours(1));
         state.last_firing_set = vec!["fp1".into()];
-        let res = should_notify(&d, &state, &vec!["fp1".into()], now + Duration::hours(1));
+        let res = should_notify(&d, &state, &["fp1".into()], now + Duration::hours(1));
         assert_eq!(res, NotifyDecision::Hold);
     }
 
@@ -259,7 +259,7 @@ mod tests {
         state.last_notified_at = Some(now);
         state.first_seen_at = Some(now - Duration::hours(5));
         state.last_firing_set = vec!["fp1".into()];
-        let res = should_notify(&d, &state, &vec!["fp1".into()], now + Duration::hours(5));
+        let res = should_notify(&d, &state, &["fp1".into()], now + Duration::hours(5));
         assert_eq!(res, NotifyDecision::Send);
     }
 
@@ -267,7 +267,7 @@ mod tests {
     fn test_record_notification_sets_state() {
         let mut state = GroupState::default();
         let now = Utc::now();
-        record_notification(&mut state, &vec!["fp1".into(), "fp2".into()], now);
+        record_notification(&mut state, &["fp1".into(), "fp2".into()], now);
         assert_eq!(state.last_notified_at, Some(now));
         assert_eq!(state.first_seen_at, Some(now));
         assert_eq!(
@@ -280,7 +280,7 @@ mod tests {
     fn test_record_notification_sorts_fingerprints() {
         let mut state = GroupState::default();
         let now = Utc::now();
-        record_notification(&mut state, &vec!["fp2".into(), "fp1".into()], now);
+        record_notification(&mut state, &["fp2".into(), "fp1".into()], now);
         // Stored sorted so equality checks work order-independently.
         assert_eq!(
             state.last_firing_set,
@@ -300,7 +300,7 @@ mod tests {
         let res = should_notify(
             &d,
             &state,
-            &vec!["fp2".into(), "fp1".into()],
+            &["fp2".into(), "fp1".into()],
             now + Duration::hours(5),
         );
         assert_eq!(res, NotifyDecision::Send); // unchanged + repeat_interval elapsed

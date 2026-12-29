@@ -52,7 +52,7 @@ impl AppShell {
     pub fn install<P: Plugin>(&mut self, plugin: &P) -> &mut Self {
         self.registry.install(plugin);
         // mirror pages into the router
-        for page in self.registry.pages().iter().cloned().collect::<Vec<_>>() {
+        for page in self.registry.pages().to_vec() {
             // ensure we don't re-add the same path twice (idempotent install)
             if self
                 .router

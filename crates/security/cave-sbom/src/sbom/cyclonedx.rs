@@ -103,10 +103,10 @@ struct JsonDep {
 /// `org.cyclonedx.parsers.JsonParser.parse(...)`.
 pub fn parse_json(input: &[u8]) -> Result<IngestResult, CycloneDxError> {
     let bom: JsonBom = serde_json::from_slice(input)?;
-    if let Some(ref fmt) = bom.bom_format {
-        if !fmt.eq_ignore_ascii_case("CycloneDX") {
-            return Err(CycloneDxError::WrongFormat(fmt.clone()));
-        }
+    if let Some(ref fmt) = bom.bom_format
+        && !fmt.eq_ignore_ascii_case("CycloneDX")
+    {
+        return Err(CycloneDxError::WrongFormat(fmt.clone()));
     }
     let project = bom.metadata.as_ref().and_then(|m| m.component.as_ref());
     let project_name = project.and_then(|c| c.name.clone());
@@ -344,10 +344,10 @@ pub fn parse_xml(input: &[u8]) -> Result<IngestResult, CycloneDxError> {
                             components.push(c);
                         }
                     }
-                } else if local == "dependency" {
-                    if let Some(r) = current_dep_ref.take() {
-                        dependencies.push((r, std::mem::take(&mut current_dep_children)));
-                    }
+                } else if local == "dependency"
+                    && let Some(r) = current_dep_ref.take()
+                {
+                    dependencies.push((r, std::mem::take(&mut current_dep_children)));
                 }
                 path.pop();
             }

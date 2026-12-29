@@ -552,7 +552,7 @@ mod tests {
 
     #[tokio::test]
     async fn noop_state_machine_apply_returns_empty() {
-        let sm = NoopStateMachine::default();
+        let sm = NoopStateMachine;
         let entry = KernelLogEntry {
             index: 1,
             term: 1,
@@ -563,7 +563,7 @@ mod tests {
 
     #[tokio::test]
     async fn noop_state_machine_snapshot_and_restore_are_idempotent() {
-        let sm = NoopStateMachine::default();
+        let sm = NoopStateMachine;
         let snap = sm.snapshot().await.unwrap();
         sm.restore(&snap).await.unwrap();
         // No-op machine — round-trip must succeed without state.
@@ -750,10 +750,10 @@ mod tests {
             if tokio::time::Instant::now() >= deadline {
                 panic!("timed out waiting for self-election");
             }
-            if let Ok(s) = h.status().await {
-                if s.role == "Leader" {
-                    return;
-                }
+            if let Ok(s) = h.status().await
+                && s.role == "Leader"
+            {
+                return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }

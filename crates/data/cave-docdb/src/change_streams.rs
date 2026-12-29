@@ -126,10 +126,10 @@ impl ChangeStreamCursor {
         while idx < events.len() {
             let ev = &events[idx];
             idx += 1;
-            if let Some(ref tok) = self.resume_after {
-                if (ev.id.timestamp_ms, ev.id.seq) <= (tok.timestamp_ms, tok.seq) {
-                    continue;
-                }
+            if let Some(ref tok) = self.resume_after
+                && (ev.id.timestamp_ms, ev.id.seq) <= (tok.timestamp_ms, tok.seq)
+            {
+                continue;
             }
             if !scope_matches(&self.scope, ev) {
                 continue;

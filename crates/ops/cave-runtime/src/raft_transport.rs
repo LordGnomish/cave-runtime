@@ -285,7 +285,7 @@ pub async fn handle_raft_message(
             }))
         }
         RaftMessage::RequestVote {
-            from,
+            from: _,
             term: peer_term,
             ..
         } => {

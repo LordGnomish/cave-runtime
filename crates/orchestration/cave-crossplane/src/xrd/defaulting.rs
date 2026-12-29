@@ -15,21 +15,21 @@ pub fn apply_defaults(schema: &Value, value: &mut Value) {
         }
         let obj = value.as_object_mut().unwrap();
         for (k, sub_schema) in props {
-            if !obj.contains_key(k) {
-                if let Some(d) = sub_schema.get("default") {
-                    obj.insert(k.clone(), d.clone());
-                }
+            if !obj.contains_key(k)
+                && let Some(d) = sub_schema.get("default")
+            {
+                obj.insert(k.clone(), d.clone());
             }
             // Recurse into nested objects/arrays
             if let Some(v) = obj.get_mut(k) {
                 if v.is_object() {
                     apply_defaults(sub_schema, v);
                 }
-                if v.is_array() {
-                    if let Some(items) = sub_schema.get("items") {
-                        for item in v.as_array_mut().unwrap() {
-                            apply_defaults(items, item);
-                        }
+                if v.is_array()
+                    && let Some(items) = sub_schema.get("items")
+                {
+                    for item in v.as_array_mut().unwrap() {
+                        apply_defaults(items, item);
                     }
                 }
             }

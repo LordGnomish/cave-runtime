@@ -341,7 +341,14 @@ mod tests {
         let entry = |n: usize| {
             let key = format!("{n:05}").into_bytes();
             // Some have a page of their own, or several.
-            let value = vec![n as u8; if n % 97 == 0 { 3 * PAGE } else { n % 50 }];
+            let value = vec![
+                n as u8;
+                if n.is_multiple_of(97) {
+                    3 * PAGE
+                } else {
+                    n % 50
+                }
+            ];
             (key, value)
         };
         for count in [0, 1, 2, 60, 5000] {

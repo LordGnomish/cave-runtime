@@ -30,12 +30,12 @@ pub fn sync_application(
             .unwrap_or_else(|| "HEAD".to_string())
     });
 
-    if !force {
-        if let Some(status) = &app.status {
-            if status.sync.status == SyncStatus::Synced && status.sync.revision == rev {
-                return Ok(rev);
-            }
-        }
+    if !force
+        && let Some(status) = &app.status
+        && status.sync.status == SyncStatus::Synced
+        && status.sync.revision == rev
+    {
+        return Ok(rev);
     }
 
     app.updated_at = Utc::now();

@@ -79,25 +79,25 @@ pub enum WaypointError {
 
 impl RouteMatch {
     pub fn matches(&self, req: &Request) -> bool {
-        if let Some(m) = &self.method {
-            if !req.method.eq_ignore_ascii_case(m) {
-                return false;
-            }
+        if let Some(m) = &self.method
+            && !req.method.eq_ignore_ascii_case(m)
+        {
+            return false;
         }
-        if let Some(a) = &self.authority {
-            if &req.authority != a {
-                return false;
-            }
+        if let Some(a) = &self.authority
+            && &req.authority != a
+        {
+            return false;
         }
-        if let Some(p) = &self.path_exact {
-            if &req.path != p {
-                return false;
-            }
+        if let Some(p) = &self.path_exact
+            && &req.path != p
+        {
+            return false;
         }
-        if let Some(p) = &self.path_prefix {
-            if !req.path.starts_with(p) {
-                return false;
-            }
+        if let Some(p) = &self.path_prefix
+            && !req.path.starts_with(p)
+        {
+            return false;
         }
         true
     }

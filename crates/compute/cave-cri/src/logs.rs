@@ -41,9 +41,9 @@ pub fn write_log_entry(
         .create(true)
         .append(true)
         .open(log_path)
-        .map_err(|e| CriError::Io(e))?;
+        .map_err(CriError::Io)?;
 
-    writeln!(file, "{}", entry).map_err(|e| CriError::Io(e))?;
+    writeln!(file, "{}", entry).map_err(CriError::Io)?;
 
     Ok(())
 }

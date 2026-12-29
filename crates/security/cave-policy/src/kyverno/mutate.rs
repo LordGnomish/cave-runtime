@@ -23,10 +23,10 @@ pub fn mutate_rule(
     };
 
     // Evaluate preconditions
-    if let Some(preconditions) = &rule.preconditions {
-        if !super::validate::eval_conditions(preconditions, resource, context)? {
-            return Ok(None);
-        }
+    if let Some(preconditions) = &rule.preconditions
+        && !super::validate::eval_conditions(preconditions, resource, context)?
+    {
+        return Ok(None);
     }
 
     let mut current = resource.clone();
@@ -54,7 +54,7 @@ pub fn mutate_rule(
                 op.value.as_ref(),
                 op.from.as_deref(),
             )
-            .map_err(|e| PolicyError::Mutation(e))?;
+            .map_err(PolicyError::Mutation)?;
             patches.push(serde_json::to_value(op).unwrap_or_default());
         }
     }
@@ -91,10 +91,10 @@ fn mutate_foreach(
 
     for item in &items {
         // Check preconditions
-        if let Some(preconds) = &foreach.preconditions {
-            if !super::validate::eval_conditions(preconds, item, context)? {
-                continue;
-            }
+        if let Some(preconds) = &foreach.preconditions
+            && !super::validate::eval_conditions(preconds, item, context)?
+        {
+            continue;
         }
 
         // patchStrategicMerge
@@ -121,7 +121,7 @@ fn mutate_foreach(
                     op.value.as_ref(),
                     op.from.as_deref(),
                 )
-                .map_err(|e| PolicyError::Mutation(e))?;
+                .map_err(PolicyError::Mutation)?;
                 patches.push(serde_json::to_value(op).unwrap_or_default());
             }
         }

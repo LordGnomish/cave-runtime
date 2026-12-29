@@ -167,7 +167,7 @@ fn assertion_9_surface_integrity_and_audit_date() {
     let techs = mitre_techniques();
     let groups = group_by_tactic(&techs);
     assert!(groups.len() >= 9);
-    for (_, v) in &groups {
+    for v in groups.values() {
         assert!(v.len() >= 3);
     }
     assert!(groups.contains_key(&Tactic::Impact));

@@ -124,7 +124,7 @@ fn decode_bound(hex: &str, literal: &Bound) -> Option<Bound> {
 }
 
 fn decode_hex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     let mut out = Vec::with_capacity(s.len() / 2);
@@ -230,10 +230,10 @@ impl<'a> InclusiveMetricsEvaluator<'a> {
 
                 // If the column is entirely null, value comparisons cannot
                 // match (matches upstream `contains_nulls_only` early-out).
-                if let (Some(vc), Some(nc)) = (value_count, null_count) {
-                    if vc == nc {
-                        return ROWS_CANNOT_MATCH;
-                    }
+                if let (Some(vc), Some(nc)) = (value_count, null_count)
+                    && vc == nc
+                {
+                    return ROWS_CANNOT_MATCH;
                 }
 
                 let lower = file
@@ -263,16 +263,16 @@ impl<'a> InclusiveMetricsEvaluator<'a> {
             CompareOp::Less | CompareOp::LessOrEqual => {
                 // upstream visit_less_than: if lower_bound >= literal (strict)
                 // the file cannot contain a smaller value.
-                if let Some(lb) = lower {
-                    if let Some(ord) = lb.partial_cmp(lit) {
-                        let cannot = match op {
-                            CompareOp::Less => ord != Ordering::Less, // lower >= lit
-                            CompareOp::LessOrEqual => ord == Ordering::Greater, // lower > lit
-                            _ => unreachable!(),
-                        };
-                        if cannot {
-                            return ROWS_CANNOT_MATCH;
-                        }
+                if let Some(lb) = lower
+                    && let Some(ord) = lb.partial_cmp(lit)
+                {
+                    let cannot = match op {
+                        CompareOp::Less => ord != Ordering::Less, // lower >= lit
+                        CompareOp::LessOrEqual => ord == Ordering::Greater, // lower > lit
+                        _ => unreachable!(),
+                    };
+                    if cannot {
+                        return ROWS_CANNOT_MATCH;
                     }
                 }
                 ROWS_MIGHT_MATCH
@@ -280,31 +280,31 @@ impl<'a> InclusiveMetricsEvaluator<'a> {
             CompareOp::Greater | CompareOp::GreaterOrEqual => {
                 // upstream visit_greater_than: if upper_bound <= literal the
                 // file cannot contain a larger value.
-                if let Some(ub) = upper {
-                    if let Some(ord) = ub.partial_cmp(lit) {
-                        let cannot = match op {
-                            CompareOp::Greater => ord != Ordering::Greater, // upper <= lit
-                            CompareOp::GreaterOrEqual => ord == Ordering::Less, // upper < lit
-                            _ => unreachable!(),
-                        };
-                        if cannot {
-                            return ROWS_CANNOT_MATCH;
-                        }
+                if let Some(ub) = upper
+                    && let Some(ord) = ub.partial_cmp(lit)
+                {
+                    let cannot = match op {
+                        CompareOp::Greater => ord != Ordering::Greater, // upper <= lit
+                        CompareOp::GreaterOrEqual => ord == Ordering::Less, // upper < lit
+                        _ => unreachable!(),
+                    };
+                    if cannot {
+                        return ROWS_CANNOT_MATCH;
                     }
                 }
                 ROWS_MIGHT_MATCH
             }
             CompareOp::Equal => {
                 // upstream visit_equal: literal must fall within [lower, upper].
-                if let Some(lb) = lower {
-                    if let Some(Ordering::Less) = lit.partial_cmp(lb) {
-                        return ROWS_CANNOT_MATCH; // lit < lower
-                    }
+                if let Some(lb) = lower
+                    && let Some(Ordering::Less) = lit.partial_cmp(lb)
+                {
+                    return ROWS_CANNOT_MATCH; // lit < lower
                 }
-                if let Some(ub) = upper {
-                    if let Some(Ordering::Greater) = lit.partial_cmp(ub) {
-                        return ROWS_CANNOT_MATCH; // lit > upper
-                    }
+                if let Some(ub) = upper
+                    && let Some(Ordering::Greater) = lit.partial_cmp(ub)
+                {
+                    return ROWS_CANNOT_MATCH; // lit > upper
                 }
                 ROWS_MIGHT_MATCH
             }

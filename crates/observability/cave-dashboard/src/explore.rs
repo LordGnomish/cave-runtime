@@ -154,25 +154,25 @@ impl ExploreController {
                             Some(start) => entry.1.timestamp_ms.saturating_sub(start) > *window_ms,
                         };
                         if starts_new_bucket {
-                            if let Some(start) = current_bucket_start.take() {
-                                if !bucket.is_empty() {
-                                    rows.push(CorrelatedRow {
-                                        pivot: format!("window={}", start),
-                                        points: std::mem::take(&mut bucket),
-                                    });
-                                }
+                            if let Some(start) = current_bucket_start.take()
+                                && !bucket.is_empty()
+                            {
+                                rows.push(CorrelatedRow {
+                                    pivot: format!("window={}", start),
+                                    points: std::mem::take(&mut bucket),
+                                });
                             }
                             current_bucket_start = Some(entry.1.timestamp_ms);
                         }
                         bucket.push(entry);
                     }
-                    if let Some(start) = current_bucket_start {
-                        if !bucket.is_empty() {
-                            rows.push(CorrelatedRow {
-                                pivot: format!("window={}", start),
-                                points: bucket,
-                            });
-                        }
+                    if let Some(start) = current_bucket_start
+                        && !bucket.is_empty()
+                    {
+                        rows.push(CorrelatedRow {
+                            pivot: format!("window={}", start),
+                            points: bucket,
+                        });
                     }
                 }
             }

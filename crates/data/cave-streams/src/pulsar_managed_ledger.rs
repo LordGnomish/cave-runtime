@@ -112,7 +112,7 @@ impl ManagedCursor {
     /// Record an individual ack ahead of the mark. Collapses contiguous
     /// runs into the mark-delete when possible.
     pub fn ack_individual(&mut self, target: EntryId) {
-        if !self.pending_acks.iter().any(|e| *e == target) {
+        if !self.pending_acks.contains(&target) {
             self.pending_acks.push(target);
         }
         self.pending_acks

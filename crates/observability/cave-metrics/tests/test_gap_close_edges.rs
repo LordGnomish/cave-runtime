@@ -192,7 +192,7 @@ fn metric_type_from_str_known_and_unknown() {
 
 #[test]
 fn metrics_error_io_from_conversion() {
-    let io = std::io::Error::new(std::io::ErrorKind::Other, "boom");
+    let io = std::io::Error::other("boom");
     let me: MetricsError = io.into();
     assert!(format!("{}", me).contains("IO error"));
 }
@@ -650,8 +650,8 @@ fn otlp_json_histogram_emits_count_sum_and_buckets() {
         .iter()
         .filter_map(|ts| ts.labels.metric_name())
         .collect();
-    assert!(names.iter().any(|n| *n == "lat_count"));
-    assert!(names.iter().any(|n| *n == "lat_sum"));
+    assert!(names.contains(&"lat_count"));
+    assert!(names.contains(&"lat_sum"));
     let buckets: Vec<&TimeSeries> = batch
         .iter()
         .filter(|ts| ts.labels.metric_name() == Some("lat_bucket"))

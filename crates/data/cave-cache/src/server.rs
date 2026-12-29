@@ -179,12 +179,12 @@ async fn handle_connection(stream: TcpStream, state: Arc<ServerState>, peer_addr
         }
 
         // Handle QUIT/RESET
-        if let Resp::SimpleString(ref s) = response {
-            if s == b"OK" {
-                // Check if the command was QUIT
-                if args[0].to_ascii_uppercase() == b"QUIT" {
-                    break;
-                }
+        if let Resp::SimpleString(ref s) = response
+            && s == b"OK"
+        {
+            // Check if the command was QUIT
+            if args[0].eq_ignore_ascii_case(b"QUIT") {
+                break;
             }
         }
     }
@@ -226,7 +226,7 @@ async fn dispatch(args: &[Vec<u8>], conn: &mut Connection, state: &Arc<ServerSta
             b"EXEC" | b"DISCARD" | b"MULTI" | b"WATCH" | b"UNWATCH" | b"RESET" | b"QUIT" => {}
             _ => {
                 if let Some(tx) = conn.tx_state.as_mut() {
-                    if let Some(err) = &tx.error {
+                    if let Some(_err) = &tx.error {
                         // Already have a queuing error
                     } else {
                         tx.queue_command(args.to_vec());
@@ -609,15 +609,12 @@ async fn dispatch(args: &[Vec<u8>], conn: &mut Connection, state: &Arc<ServerSta
                     conn.db_index,
                     &conn.peer_addr,
                 ),
-                b"LIST" => {
-                    let info = server_cmds::cmd_client_info(
-                        conn.id,
-                        &conn.name,
-                        conn.db_index,
-                        &conn.peer_addr,
-                    );
-                    info
-                }
+                b"LIST" => server_cmds::cmd_client_info(
+                    conn.id,
+                    &conn.name,
+                    conn.db_index,
+                    &conn.peer_addr,
+                ),
                 b"KILL" => Resp::Integer(0),
                 b"PAUSE" | b"UNPAUSE" => Resp::ok(),
                 b"NO-EVICT" => Resp::ok(),
@@ -661,7 +658,7 @@ async fn dispatch(args: &[Vec<u8>], conn: &mut Connection, state: &Arc<ServerSta
             }
             match args[1].to_ascii_uppercase().as_slice() {
                 b"INFO" => {
-                    let pairs: Vec<Resp> = cluster
+                    let _pairs: Vec<Resp> = cluster
                         .info()
                         .into_iter()
                         .map(|(k, v)| Resp::BulkString(Some(format!("{}:{}", k, v).into_bytes())))

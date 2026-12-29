@@ -88,10 +88,10 @@ fn split_nevra(s: &str) -> (String, String) {
 /// `cpe:/o:redhat:enterprise_linux:8` → `redhat:8`.
 fn cpe_to_ecosystem(cpe: &str) -> String {
     let parts: Vec<&str> = cpe.split(':').collect();
-    if parts.len() >= 5 && parts[1] == "/o" || parts.first().copied() == Some("cpe") {
-        if let Some(ver) = parts.last() {
-            return format!("redhat:{ver}");
-        }
+    if (parts.len() >= 5 && parts[1] == "/o" || parts.first().copied() == Some("cpe"))
+        && let Some(ver) = parts.last()
+    {
+        return format!("redhat:{ver}");
     }
     "redhat".to_string()
 }

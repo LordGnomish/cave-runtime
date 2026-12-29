@@ -141,7 +141,7 @@ impl HeartbeatStore {
     /// Record a new probe result.
     pub fn record(&self, result: ProbeResult) {
         let mut guard = self.inner.write().unwrap();
-        let queue = guard.entry(result.probe_id).or_insert_with(VecDeque::new);
+        let queue = guard.entry(result.probe_id).or_default();
         if queue.len() >= self.capacity {
             queue.pop_front(); // evict oldest
         }

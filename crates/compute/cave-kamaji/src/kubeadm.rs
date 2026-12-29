@@ -47,7 +47,7 @@ pub fn render_kubeadm_init_config(cfg: &KubeadmConfig) -> String {
     out.push_str("networking:\n");
     out.push_str(&format!("  podSubnet: {}\n", cfg.pod_subnet));
     out.push_str(&format!("  serviceSubnet: {}\n", cfg.service_subnet));
-    out.push_str(&format!("  dnsDomain: cluster.local\n"));
+    out.push_str("  dnsDomain: cluster.local\n");
     out
 }
 

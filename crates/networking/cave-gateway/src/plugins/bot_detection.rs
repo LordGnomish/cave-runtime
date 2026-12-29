@@ -25,10 +25,10 @@ const DEFAULT_DENY_PATTERNS: &[&str] = &[
 
 fn matches_any(ua: &str, patterns: &[&str]) -> bool {
     for p in patterns {
-        if let Ok(re) = Regex::new(p) {
-            if re.is_match(ua) {
-                return true;
-            }
+        if let Ok(re) = Regex::new(p)
+            && re.is_match(ua)
+        {
+            return true;
         }
     }
     false

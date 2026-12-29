@@ -258,9 +258,7 @@ impl TaskQueue for PumpTaskQueue {
                 // Check if the pump moved it (mtime newer than ~5min
                 // is "in flight").
                 let meta = std::fs::metadata(&queued)?;
-                let modified = meta
-                    .modified()
-                    .unwrap_or_else(|_| std::time::SystemTime::UNIX_EPOCH);
+                let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
                 let age = std::time::SystemTime::now()
                     .duration_since(modified)
                     .unwrap_or_default();
@@ -632,7 +630,7 @@ impl ClaudeCliTaskQueue {
         claude_binary: Option<PathBuf>,
         output_log_dir: PathBuf,
     ) -> Result<Self, TaskQueueError> {
-        let claude_binary = claude_binary.ok_or_else(|| {
+        let claude_binary = claude_binary.ok_or({
             TaskQueueError::Disabled(
                 "no `claude` binary found in $PATH, $HOME/.local/bin, \
                  or /usr/local/bin — install Claude Code first \
@@ -836,10 +834,11 @@ pub fn parse_completion_text(text: &str, fallback_branch: &str) -> Option<TaskOu
     let mut test_count: Option<u32> = None;
     for line in text.lines() {
         let line = line.trim();
-        if let Some(v) = strip_field(line, "commit_sha") {
-            if v.len() == 40 && v.bytes().all(|b| b.is_ascii_hexdigit()) {
-                commit_sha = Some(v.to_string());
-            }
+        if let Some(v) = strip_field(line, "commit_sha")
+            && v.len() == 40
+            && v.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            commit_sha = Some(v.to_string());
         }
         if let Some(v) = strip_field(line, "branch") {
             branch = Some(v.to_string());

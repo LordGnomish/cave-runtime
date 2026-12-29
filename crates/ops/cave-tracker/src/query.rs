@@ -3,7 +3,7 @@
 //! JQL-like query language for filtering issues.
 use crate::models::{Issue, IssueType, Priority};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct IssueFilter {
     pub project_key: Option<String>,
     pub issue_type: Option<IssueType>,
@@ -19,27 +19,6 @@ pub struct IssueFilter {
     pub order_by: Option<OrderBy>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
-}
-
-impl Default for IssueFilter {
-    fn default() -> Self {
-        Self {
-            project_key: None,
-            issue_type: None,
-            status: None,
-            assignee: None,
-            reporter: None,
-            priority: None,
-            label: None,
-            sprint_id: None,
-            epic_id: None,
-            text_search: None,
-            unresolved: None,
-            order_by: None,
-            limit: None,
-            offset: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -58,50 +37,50 @@ pub fn apply_filter<'a>(
 ) -> Vec<&'a Issue> {
     let mut results: Vec<&Issue> = issues
         .filter(|issue| {
-            if let Some(ref pk) = filter.project_key {
-                if &issue.project_key != pk {
-                    return false;
-                }
+            if let Some(ref pk) = filter.project_key
+                && &issue.project_key != pk
+            {
+                return false;
             }
-            if let Some(ref it) = filter.issue_type {
-                if &issue.issue_type != it {
-                    return false;
-                }
+            if let Some(ref it) = filter.issue_type
+                && &issue.issue_type != it
+            {
+                return false;
             }
-            if let Some(ref st) = filter.status {
-                if &issue.status != st {
-                    return false;
-                }
+            if let Some(ref st) = filter.status
+                && &issue.status != st
+            {
+                return false;
             }
-            if let Some(ref a) = filter.assignee {
-                if issue.assignee.as_deref() != Some(a.as_str()) {
-                    return false;
-                }
+            if let Some(ref a) = filter.assignee
+                && issue.assignee.as_deref() != Some(a.as_str())
+            {
+                return false;
             }
-            if let Some(ref r) = filter.reporter {
-                if &issue.reporter != r {
-                    return false;
-                }
+            if let Some(ref r) = filter.reporter
+                && &issue.reporter != r
+            {
+                return false;
             }
-            if let Some(ref p) = filter.priority {
-                if &issue.priority != p {
-                    return false;
-                }
+            if let Some(ref p) = filter.priority
+                && &issue.priority != p
+            {
+                return false;
             }
-            if let Some(ref l) = filter.label {
-                if !issue.labels.contains(l) {
-                    return false;
-                }
+            if let Some(ref l) = filter.label
+                && !issue.labels.contains(l)
+            {
+                return false;
             }
-            if let Some(sid) = filter.sprint_id {
-                if issue.sprint_id != Some(sid) {
-                    return false;
-                }
+            if let Some(sid) = filter.sprint_id
+                && issue.sprint_id != Some(sid)
+            {
+                return false;
             }
-            if let Some(eid) = filter.epic_id {
-                if issue.epic_id != Some(eid) {
-                    return false;
-                }
+            if let Some(eid) = filter.epic_id
+                && issue.epic_id != Some(eid)
+            {
+                return false;
             }
             if let Some(unresolved) = filter.unresolved {
                 if unresolved && issue.resolution.is_some() {
@@ -129,11 +108,11 @@ pub fn apply_filter<'a>(
 
     // Sort
     match filter.order_by.as_ref().unwrap_or(&OrderBy::CreatedDesc) {
-        OrderBy::CreatedAsc => results.sort_by(|a, b| a.created_at.cmp(&b.created_at)),
+        OrderBy::CreatedAsc => results.sort_by_key(|a| a.created_at),
         OrderBy::CreatedDesc => results.sort_by(|a, b| b.created_at.cmp(&a.created_at)),
         OrderBy::UpdatedDesc => results.sort_by(|a, b| b.updated_at.cmp(&a.updated_at)),
         OrderBy::Priority => results.sort_by(|a, b| a.priority.cmp(&b.priority)),
-        OrderBy::Rank => results.sort_by(|a, b| a.rank.cmp(&b.rank)),
+        OrderBy::Rank => results.sort_by_key(|a| a.rank),
         OrderBy::StoryPoints => results.sort_by(|a, b| {
             b.story_points
                 .partial_cmp(&a.story_points)
@@ -211,7 +190,7 @@ mod tests {
 
     #[test]
     fn test_apply_filter_by_status() {
-        let issues = vec![
+        let issues = [
             make_issue("CAVE-1", "In Progress"),
             make_issue("CAVE-2", "Done"),
         ];
@@ -226,7 +205,7 @@ mod tests {
 
     #[test]
     fn test_text_search() {
-        let issues = vec![make_issue("CAVE-1", "To Do"), make_issue("CAVE-2", "To Do")];
+        let issues = [make_issue("CAVE-1", "To Do"), make_issue("CAVE-2", "To Do")];
         let filter = IssueFilter {
             text_search: Some("CAVE-1".to_string()),
             ..Default::default()

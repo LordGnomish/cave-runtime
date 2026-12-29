@@ -37,15 +37,15 @@ pub fn resolve_file_sd(
     let mut targets = Vec::new();
     for file_pattern in &fsc.files {
         // Simple glob expansion: for now treat as literal paths.
-        if let Ok(content) = std::fs::read_to_string(file_pattern) {
-            if let Ok(groups) = serde_json::from_str::<Vec<FileSdGroup>>(&content) {
-                for group in groups {
-                    let sc = StaticConfig {
-                        targets: group.targets,
-                        labels: Labels::from_pairs(group.labels.into_iter()),
-                    };
-                    targets.extend(resolve_static(job_name, config, &sc));
-                }
+        if let Ok(content) = std::fs::read_to_string(file_pattern)
+            && let Ok(groups) = serde_json::from_str::<Vec<FileSdGroup>>(&content)
+        {
+            for group in groups {
+                let sc = StaticConfig {
+                    targets: group.targets,
+                    labels: Labels::from_pairs(group.labels),
+                };
+                targets.extend(resolve_static(job_name, config, &sc));
             }
         }
     }

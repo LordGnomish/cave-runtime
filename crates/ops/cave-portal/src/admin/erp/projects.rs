@@ -58,7 +58,7 @@ pub fn list_projects(
     Ok(acc.into_values().collect())
 }
 
-pub fn fully_complete<'a>(rows: &'a [ProjectRow]) -> Vec<&'a ProjectRow> {
+pub fn fully_complete(rows: &[ProjectRow]) -> Vec<&ProjectRow> {
     rows.iter().filter(|r| r.completion_pct == 100).collect()
 }
 

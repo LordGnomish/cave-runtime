@@ -286,7 +286,7 @@ impl Topic {
 
     pub fn partition_mut(&mut self, index: i32) -> StreamsResult<&mut PartitionLog> {
         let name = self.name.clone();
-        self.partitions.get_mut(index as usize).ok_or_else(|| {
+        self.partitions.get_mut(index as usize).ok_or({
             StreamsError::UnknownTopicOrPartition {
                 topic: name,
                 partition: index,

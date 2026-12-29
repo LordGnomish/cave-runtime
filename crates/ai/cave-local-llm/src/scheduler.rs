@@ -367,10 +367,7 @@ mod tests {
     struct FailDisk;
     impl DiskFreeChecker for FailDisk {
         fn free_bytes(&self, _: &Path) -> Result<u64, std::io::Error> {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "simulated failure",
-            ))
+            Err(std::io::Error::other("simulated failure"))
         }
     }
 

@@ -197,10 +197,10 @@ fn bullet_body(line: &str) -> Option<&str> {
         return Some(rest);
     }
     // Numbered list: `1. foo`, `12. bar`.
-    let mut chars = line.chars();
+    let chars = line.chars();
     let mut saw_digit = false;
     let mut i = 0;
-    while let Some(c) = chars.next() {
+    for c in chars {
         if c.is_ascii_digit() {
             saw_digit = true;
             i += 1;

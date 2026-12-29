@@ -400,7 +400,7 @@ impl CpuManager {
             .next()
             .map(|c| self.topology.cpus_in_core(c.core_id).size())
             .unwrap_or(1);
-        threads == 0 || request % threads == 0
+        threads == 0 || request.is_multiple_of(threads)
     }
 }
 

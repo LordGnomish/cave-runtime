@@ -129,6 +129,7 @@ pub struct OwnerReference {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Default)]
 pub struct ObjectReference {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub kind: String,
@@ -143,18 +144,6 @@ pub struct ObjectReference {
         deserialize_with = "wire::optional_uid"
     )]
     pub uid: Option<Uuid>,
-}
-
-impl Default for ObjectReference {
-    fn default() -> Self {
-        Self {
-            kind: String::new(),
-            name: String::new(),
-            namespace: String::new(),
-            api_version: None,
-            uid: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1572,6 +1561,7 @@ pub struct Taint {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Default)]
 pub struct NodeStatus {
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub capacity: HashMap<String, String>,
@@ -1583,18 +1573,6 @@ pub struct NodeStatus {
     pub addresses: Vec<NodeAddress>,
     #[serde(alias = "node_info")]
     pub node_info: NodeSystemInfo,
-}
-
-impl Default for NodeStatus {
-    fn default() -> Self {
-        Self {
-            capacity: HashMap::new(),
-            allocatable: HashMap::new(),
-            conditions: vec![],
-            addresses: vec![],
-            node_info: NodeSystemInfo::default(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -120,13 +120,13 @@ fn field_matches(field: &str, val: u32) -> bool {
     if field == "*" {
         return true;
     }
-    if let Some(rest) = field.strip_prefix("*/") {
-        if let Ok(step) = rest.parse::<u32>() {
-            if step == 0 {
-                return false;
-            }
-            return val % step == 0;
+    if let Some(rest) = field.strip_prefix("*/")
+        && let Ok(step) = rest.parse::<u32>()
+    {
+        if step == 0 {
+            return false;
         }
+        return val.is_multiple_of(step);
     }
     field
         .split(',')

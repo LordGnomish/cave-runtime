@@ -69,7 +69,7 @@ async fn ingest_otlp(
 
     match otlp::parse_otlp_json(&body, &tenant_id) {
         Ok(spans) => {
-            let accepted = ingest_spans_with_sampling(&state, spans).await;
+            let _accepted = ingest_spans_with_sampling(&state, spans).await;
             Json(otlp::ExportTraceServiceResponse::ok()).into_response()
         }
         Err(e) => {

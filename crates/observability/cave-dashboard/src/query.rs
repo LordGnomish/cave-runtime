@@ -140,7 +140,7 @@ fn transform_reduce(frames: Vec<DataFrame>, options: &serde_json::Value) -> Vec<
     frames
         .into_iter()
         .map(|frame| {
-            let row_count = frame.data.values.first().map(|v| v.len()).unwrap_or(0);
+            let _row_count = frame.data.values.first().map(|v| v.len()).unwrap_or(0);
             let mut new_fields: Vec<FieldSchema> = vec![FieldSchema {
                 name: "Field".into(),
                 field_type: "string".into(),
@@ -413,7 +413,7 @@ fn transform_filter_by_value(
 
 /// Organize: reorder, rename, and hide fields.
 fn transform_organize(frames: Vec<DataFrame>, options: &serde_json::Value) -> Vec<DataFrame> {
-    let index_by_name = options.get("indexByName").cloned().unwrap_or_default();
+    let _index_by_name = options.get("indexByName").cloned().unwrap_or_default();
     let rename_by_name = options.get("renameByName").cloned().unwrap_or_default();
     let exclude_by_name = options.get("excludeByName").cloned().unwrap_or_default();
 
@@ -536,7 +536,7 @@ fn transform_calculate_field(
 }
 
 /// Group by: aggregate rows by a set of fields.
-fn transform_group_by(frames: Vec<DataFrame>, options: &serde_json::Value) -> Vec<DataFrame> {
+fn transform_group_by(frames: Vec<DataFrame>, _options: &serde_json::Value) -> Vec<DataFrame> {
     // Simplified passthrough — full impl would aggregate rows
     frames
 }
@@ -785,7 +785,7 @@ fn transform_series_to_rows(frames: Vec<DataFrame>) -> Vec<DataFrame> {
 /// Join by field: join frames by a common field (like SQL JOIN).
 fn transform_join_by_field(frames: Vec<DataFrame>, options: &serde_json::Value) -> Vec<DataFrame> {
     // Simplified outer join on time field
-    let by_field = options
+    let _by_field = options
         .get("byField")
         .and_then(|v| v.as_str())
         .unwrap_or("Time");
@@ -795,7 +795,7 @@ fn transform_join_by_field(frames: Vec<DataFrame>, options: &serde_json::Value) 
 /// Labels to fields: expand label key-value pairs into separate columns.
 fn transform_labels_to_fields(
     frames: Vec<DataFrame>,
-    options: &serde_json::Value,
+    _options: &serde_json::Value,
 ) -> Vec<DataFrame> {
     frames
         .into_iter()

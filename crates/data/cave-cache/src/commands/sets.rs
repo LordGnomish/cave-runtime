@@ -126,7 +126,7 @@ pub fn cmd_smismember(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     }
     let set_opt = match db.get_typed(&args[1], "set")? {
         Some(e) => match &e.value {
-            Value::Set(s) => Some(s.iter().map(|m| m.clone()).collect::<HashSet<_>>()),
+            Value::Set(s) => Some(s.iter().cloned().collect::<HashSet<_>>()),
             _ => unreachable!(),
         },
         None => None,
@@ -394,12 +394,11 @@ pub fn cmd_smove(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
     }
 
     // Remove empty source
-    if let Some(e) = db.keys.get(&src) {
-        if let Value::Set(s) = &e.value {
-            if s.is_empty() {
-                db.remove(&src);
-            }
-        }
+    if let Some(e) = db.keys.get(&src)
+        && let Value::Set(s) = &e.value
+        && s.is_empty()
+    {
+        db.remove(&src);
     }
 
     // Add to destination
@@ -435,10 +434,11 @@ pub fn cmd_sintercard(args: &[Vec<u8>], db: &mut Db) -> CacheResult<Resp> {
 
     let mut limit = 0usize;
     let key_end = 1 + numkeys + 1;
-    if args.len() > key_end {
-        if args[key_end].to_ascii_uppercase() == b"LIMIT" && args.len() > key_end + 1 {
-            limit = bytes_to_i64(&args[key_end + 1]).ok_or(CacheError::NotInteger)? as usize;
-        }
+    if args.len() > key_end
+        && args[key_end].eq_ignore_ascii_case(b"LIMIT")
+        && args.len() > key_end + 1
+    {
+        limit = bytes_to_i64(&args[key_end + 1]).ok_or(CacheError::NotInteger)? as usize;
     }
 
     let mut result = collect_set(db, &args[2])?;

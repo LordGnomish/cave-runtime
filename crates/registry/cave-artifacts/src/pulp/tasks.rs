@@ -146,6 +146,12 @@ pub struct TaskQueue {
     tasks: Mutex<HashMap<Uuid, Task>>,
 }
 
+impl Default for TaskQueue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TaskQueue {
     pub fn new() -> Self {
         Self {
@@ -173,11 +179,11 @@ impl TaskQueue {
 
     pub fn cancel(&self, id: &Uuid) -> bool {
         let mut tasks = self.tasks.lock().unwrap();
-        if let Some(task) = tasks.get_mut(id) {
-            if !task.is_terminal() {
-                task.mark_canceled();
-                return true;
-            }
+        if let Some(task) = tasks.get_mut(id)
+            && !task.is_terminal()
+        {
+            task.mark_canceled();
+            return true;
         }
         false
     }
@@ -328,7 +334,7 @@ mod tests {
     fn task_queue_list_by_state() {
         let queue = TaskQueue::new();
         let t1 = queue.enqueue("task-1");
-        let t2 = queue.enqueue("task-2");
+        let _t2 = queue.enqueue("task-2");
         let mut running = t1;
         running.mark_running();
         queue.update(running);
@@ -343,7 +349,7 @@ mod tests {
     fn task_queue_purge_completed() {
         let queue = TaskQueue::new();
         let t1 = queue.enqueue("t1");
-        let t2 = queue.enqueue("t2");
+        let _t2 = queue.enqueue("t2");
         let mut done = t1;
         done.mark_running();
         done.mark_completed(vec![]);

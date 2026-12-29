@@ -180,10 +180,10 @@ fn tokens(ctx: &PluginCtx, settings: &Settings) -> BTreeSet<String> {
         // The names in `headers` are in lower case.
         let header = ctx.headers.get(&name.to_ascii_lowercase());
         let words = header.and_then(|value| value.trim().split_once(char::is_whitespace));
-        if let Some((scheme, token)) = words {
-            if scheme.eq_ignore_ascii_case("bearer") {
-                found.insert(token.trim().to_owned());
-            }
+        if let Some((scheme, token)) = words
+            && scheme.eq_ignore_ascii_case("bearer")
+        {
+            found.insert(token.trim().to_owned());
         }
     }
 

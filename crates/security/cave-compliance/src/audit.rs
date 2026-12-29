@@ -31,8 +31,8 @@ pub fn filter_events<'a>(
     events
         .iter()
         .filter(|e| {
-            resource_type.map_or(true, |rt| e.resource_type == rt)
-                && actor.map_or(true, |a| e.actor == a)
+            resource_type.is_none_or(|rt| e.resource_type == rt)
+                && actor.is_none_or(|a| e.actor == a)
         })
         .collect()
 }

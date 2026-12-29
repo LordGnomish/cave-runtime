@@ -147,13 +147,13 @@ fn validate(so: &KedaScaledObjectDetail) -> Result<(), Error> {
             so.min_replica_count, so.max_replica_count
         )));
     }
-    if let Some(idle) = so.idle_replica_count {
-        if idle >= so.min_replica_count {
-            return Err(Error::Invalid(format!(
-                "idleReplicaCount ({}) must be < minReplicaCount ({})",
-                idle, so.min_replica_count
-            )));
-        }
+    if let Some(idle) = so.idle_replica_count
+        && idle >= so.min_replica_count
+    {
+        return Err(Error::Invalid(format!(
+            "idleReplicaCount ({}) must be < minReplicaCount ({})",
+            idle, so.min_replica_count
+        )));
     }
     if so.triggers.is_empty() {
         return Err(Error::Invalid("at least one trigger is required".into()));

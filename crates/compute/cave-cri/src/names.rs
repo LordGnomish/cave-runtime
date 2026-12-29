@@ -39,9 +39,9 @@ pub(crate) fn log_path(path: &Path) -> CriResult<()> {
     if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
         return refuse("it has to be an absolute path without `..`");
     }
-    if !path
+    if path
         .to_str()
-        .is_some_and(|text| !text.contains(char::is_control))
+        .is_none_or(|text| text.contains(char::is_control))
     {
         return refuse("it is no text");
     }

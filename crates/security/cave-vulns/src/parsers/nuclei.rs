@@ -140,16 +140,15 @@ impl ScanParser for NucleiParser {
                 .classification
                 .get("cwe-id")
                 .and_then(|v| v.as_array())
+                && let Some(first) = cwe_arr.first().and_then(|v| v.as_str())
             {
-                if let Some(first) = cwe_arr.first().and_then(|v| v.as_str()) {
-                    // Format like "cwe-79"
-                    if let Some(num) = first
-                        .to_ascii_lowercase()
-                        .strip_prefix("cwe-")
-                        .and_then(|x| x.parse().ok())
-                    {
-                        f.cwe = Some(num);
-                    }
+                // Format like "cwe-79"
+                if let Some(num) = first
+                    .to_ascii_lowercase()
+                    .strip_prefix("cwe-")
+                    .and_then(|x| x.parse().ok())
+                {
+                    f.cwe = Some(num);
                 }
             }
             if let Some(score) = item

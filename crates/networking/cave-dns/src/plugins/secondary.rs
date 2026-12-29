@@ -114,14 +114,14 @@ impl Plugin for SecondaryPlugin {
         };
 
         let mgr = self.zones.load();
-        if let Some(result) = mgr.lookup(q.name(), q.query_type()).await {
-            if !result.records.is_empty() {
-                ctx.response.metadata.authoritative = true;
-                for r in result.records {
-                    ctx.response.add_answer(r);
-                }
-                return Ok(());
+        if let Some(result) = mgr.lookup(q.name(), q.query_type()).await
+            && !result.records.is_empty()
+        {
+            ctx.response.metadata.authoritative = true;
+            for r in result.records {
+                ctx.response.add_answer(r);
             }
+            return Ok(());
         }
 
         next.run(ctx).await

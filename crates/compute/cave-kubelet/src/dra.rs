@@ -177,7 +177,7 @@ impl DraManager {
         }
         let result = AllocationResult {
             claim_uid: claim.uid,
-            device_name: device_name,
+            device_name,
             driver,
             allocated_at: Utc::now(),
         };
@@ -201,7 +201,7 @@ impl DraManager {
     /// Prepare a pod's claims (kubelet PrepareResources). Returns claim uids
     /// recorded against the pod.
     pub fn prepare_for_pod(&self, pod_uid: Uuid, claims: &[Uuid]) -> Vec<Uuid> {
-        let mut v: Vec<Uuid> = claims.iter().copied().collect();
+        let mut v: Vec<Uuid> = claims.to_vec();
         v.sort();
         v.dedup();
         let already = self.prepared.entry(pod_uid).or_default().clone();

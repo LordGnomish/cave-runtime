@@ -165,6 +165,12 @@ pub struct MirrorMaker {
     flows: DashMap<String, MirrorFlow>,
 }
 
+impl Default for MirrorMaker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MirrorMaker {
     pub fn new() -> Self {
         Self {

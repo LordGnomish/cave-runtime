@@ -445,7 +445,7 @@ mod tests {
         // Bytes that the old `handle_client` would have read with two
         // `read_exact` calls (1 type byte + 4 length + body).
         let mut buf = BytesMut::new();
-        buf.extend_from_slice(&[b'Q']);
+        buf.extend_from_slice(b"Q");
         buf.extend_from_slice(&13u32.to_be_bytes()); // 4 + 9
         buf.extend_from_slice(b"SELECT 1\0");
 
@@ -462,10 +462,10 @@ mod tests {
     fn test_codec_streams_two_messages_in_one_buffer() {
         // Real-world: pipelined Q + Sync arriving in a single TCP read.
         let mut buf = BytesMut::new();
-        buf.extend_from_slice(&[b'Q']);
+        buf.extend_from_slice(b"Q");
         buf.extend_from_slice(&5u32.to_be_bytes());
         buf.extend_from_slice(&[0u8]); // empty query body (just \0)
-        buf.extend_from_slice(&[b'S']);
+        buf.extend_from_slice(b"S");
         buf.extend_from_slice(&4u32.to_be_bytes()); // Sync, no body
 
         let mut codec = PgWireCodec::new();
@@ -483,7 +483,7 @@ mod tests {
         // Ensures the PgFrame type is plumbed through the public API.
         let frame = PgFrame {
             type_byte: Some(b'Z'),
-            body: bytes::Bytes::from_static(&[b'I']),
+            body: bytes::Bytes::from_static(b"I"),
         };
         assert_eq!(frame.type_byte, Some(b'Z'));
         assert_eq!(frame.body[0], b'I');

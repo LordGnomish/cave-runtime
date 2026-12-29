@@ -87,10 +87,10 @@ impl ImpressionBus {
         let subs = self.subscribers.lock().unwrap();
         let mut delivered = 0;
         for s in subs.iter() {
-            if let Some(ref f) = s.feature_filter {
-                if f != &event.feature_name {
-                    continue;
-                }
+            if let Some(ref f) = s.feature_filter
+                && f != &event.feature_name
+            {
+                continue;
             }
             s.queue.lock().unwrap().push(event.clone());
             delivered += 1;
@@ -128,7 +128,7 @@ pub fn webhook_signature(secret: &str, body: &str) -> String {
     let inner_hash = inner.finalize();
     let mut outer = Sha256::new();
     outer.update(&opad);
-    outer.update(&inner_hash);
+    outer.update(inner_hash);
     let out = outer.finalize();
     out.iter().map(|b| format!("{:02x}", b)).collect()
 }

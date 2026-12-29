@@ -25,7 +25,9 @@ use thiserror::Error;
 /// Severity rank — mirrors `dbTypes.Severity` in trivy-db.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
+#[derive(Default)]
 pub enum Severity {
+    #[default]
     Unknown,
     Low,
     Medium,
@@ -94,12 +96,6 @@ pub struct Advisory {
     pub severity: Severity,
     #[serde(default)]
     pub data_source: String,
-}
-
-impl Default for Severity {
-    fn default() -> Self {
-        Self::Unknown
-    }
 }
 
 /// One IaC misconfig rule (CIS Benchmark / cloud security policy).
