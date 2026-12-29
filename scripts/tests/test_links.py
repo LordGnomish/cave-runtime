@@ -2,9 +2,13 @@
 pages of the server that are there. And what somebody else does to an address of
 theirs turns no pull request and no `main` red."""
 import re
+import subprocess
 import unittest
+from unittest import mock
 
-from test_crate_dirs import REPO
+from test_crate_dirs import REPO, load
+
+outside_links = load("outside_links")
 
 
 class Links(unittest.TestCase):
@@ -26,8 +30,8 @@ class Links(unittest.TestCase):
                     self.assertIn(f'"{page}"', code)
 
 
-class Outside(unittest.TestCase):
-    """docs.yml: addresses of others are looked at once a week, by a job that is never red."""
+class Workflow(unittest.TestCase):
+    """docs.yml: links between files of ours for every change, addresses of others once a week."""
 
     def setUp(self):
         text = (REPO / ".github/workflows/docs.yml").read_text("utf-8")
@@ -35,26 +39,68 @@ class Outside(unittest.TestCase):
         parts = re.split(r"^  ([\w-]+):\n", jobs, flags=re.M)
         self.jobs = dict(zip(parts[1::2], parts[2::2]))
 
-    def test_a_pull_request_and_main_look_only_at_files_of_ours(self):
+    def test_every_change_looks_at_all_papers_and_at_files_of_ours_only(self):
         job = self.jobs["lychee-links"]
-        self.assertRegex(job, r"\n +--offline\n")
-        self.assertIn("\n          fail: true\n", job)
+        self.assertNotIn("paths", self.events)  # a link can also break when what it leads to goes
+        self.assertRegex(job, r"\n +args: --offline --no-progress --hidden '\*\*/\*\.md'\n +fail: true\n")
         self.assertIn("\n    if: github.event_name != 'schedule'\n", job)
-
-    def test_files_without_a_link_turn_a_pull_request_not_red_but_main(self):
-        self.assertIn("\n          failIfEmpty: ${{ github.event_name != 'pull_request' }}\n", self.jobs["lychee-links"])
+        self.assertIn('test "$ended" = 2', job)  # a broken link is planted
 
     def test_addresses_of_others_are_for_the_clock_and_turn_nothing_red(self):
         job = self.jobs["addresses-outside"]
         self.assertRegex(self.events, r'\n  schedule:\n    - cron: "\d+ \d+ \* \* \d"\n')
-        self.assertIn("\n    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\n", job)
-        self.assertNotIn("--offline", job)
+        self.assertIn("\n    if: github.ref == 'refs/heads/main' && contains('schedule workflow_dispatch', github.event_name)\n", job)
         self.assertIn("\n          fail: false\n", job)
+        self.assertIn('run: scripts/outside_links.py addresses.md "${{ steps.lychee.outputs.exit_code }}"\n', job)
 
-    def test_no_other_workflow_asks_them(self):
+    def test_nothing_else_asks_them_or_writes_an_issue(self):
         for path in (REPO / ".github/workflows").glob("*.yml"):
             if path.name != "docs.yml":
                 self.assertNotIn("lychee", path.read_text("utf-8"), path.name)
+        self.assertEqual([name for name, job in self.jobs.items() if "issues: write" in job], ["addresses-outside"])
+
+
+class Issue(unittest.TestCase):
+    """outside_links.py: one issue, the same each time, and only after a whole look."""
+
+    def test_what_becomes_of_the_issue(self):
+        def issue(number, state, title=outside_links.TITLE):
+            return {"number": number, "state": state, "title": title}
+
+        other = issue(3, "open", "Something else")
+        for ended, issues, expected in (
+            ("2", [], ("new", "open")),
+            ("2", [other], ("new", "open")),
+            ("2", [other, issue(7, "open")], (7, "open")),
+            ("2", [issue(7, "closed")], (7, "open")),
+            ("2", [issue(9, "open"), issue(7, "closed")], (7, "open")),
+            ("0", [], None),
+            ("0", [other, issue(7, "closed")], None),
+            ("0", [issue(9, "open"), issue(7, "closed")], (9, "closed")),
+        ):
+            with self.subTest(ended=ended, issues=issues):
+                self.assertEqual(outside_links.decide(ended, issues), expected)
+
+    def test_nothing_changes_when_not_all_were_looked_at(self):
+        for ended in ("", "1", "3", "101"):
+            with self.subTest(ended=ended), self.assertRaisesRegex(SystemExit, "not all addresses"):
+                outside_links.decide(ended, [{"number": 7, "state": "open", "title": outside_links.TITLE}])
+
+    def test_what_github_is_asked(self):
+        asked = []
+
+        def run(command, **_):
+            asked.append(command)
+            return subprocess.CompletedProcess(command, 0, stdout=self.answer)
+
+        ours = '{"number": 7, "state": "closed", "title": "%s"}\n' % outside_links.TITLE
+        for self.answer, last in (("", ["repos/a/b/issues", "-f", f"title={outside_links.TITLE}"]),
+                                  (ours, ["-X", "PATCH", "repos/a/b/issues/7", "-f", "state=open"])):
+            with mock.patch.dict("os.environ", GITHUB_REPOSITORY="a/b"):
+                outside_links.main("report.md", "2", run)
+            self.assertIn("--paginate", asked[-2])
+            self.assertIn("state=all", asked[-2][3])
+            self.assertEqual(asked[-1], ["gh", "api", "--silent", *last, "-F", "body=@report.md"])
 
 
 if __name__ == "__main__":

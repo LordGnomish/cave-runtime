@@ -71,4 +71,4 @@ Bonus gate 9 (Charter v2 surface integrity): full sign / verify / attest / polic
 
 ## ADR
 
-- [ADR-157 — Sigstore Cosign Adoption](../../docs/adr/ADR-157_Sigstore_Cosign_Adoption.md)
+- [ADR-157 — Sigstore Cosign Adoption](../../../docs/adr/ADR-157_Sigstore_Cosign_Adoption.md)

@@ -58,9 +58,8 @@ From `security.yml`:
 - `cargo-audit`
 - `Trivy filesystem scan`
 
-(`docs.yml` deliberately omitted — it runs only when a markdown file
-changes, and a required check that does not run holds every other pull
-request.)
+(`docs.yml` is not on this list. Its `lychee link check` runs for every
+pull request and asks nobody outside, so it could be.)
 
 ### Other
 
