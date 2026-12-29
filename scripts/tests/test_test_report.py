@@ -101,6 +101,15 @@ class Report(unittest.TestCase):
         text = FAILED.replace("one::breaks ... FAILED", "one::breaks ... LEFT OUT x: no tool\nFAILED")
         self.assertIn("cave_x: one::breaks", self.report(text).stdout)
 
+    def test_a_result_with_another_line_right_behind_it_is_found(self):
+        behind = "test a_container_runs ... okLEFT OUT only_for_users: it needs an ordinary user\n\n"
+        text = AS_ROOT.replace("test a_container_runs ... ok\n", behind).replace("\nLEFT OUT", "\n", 1)
+        out = self.report(AS_USER, text, options=["--none-left-out"]).stdout
+        self.assertNotIn("a_container_runs", out)
+        behind = "test only_for_users ... okpod_network: over_ipv6: left out: this kernel has no IPv6\n"
+        text = AS_ROOT.replace("test only_for_users ... ok\n", behind)
+        self.assertIn("over_ipv6: this kernel has no IPv6", self.report(text).stdout)
+
     def test_with_the_option_every_test_has_to_run_in_one_of_the_logs(self):
         option = ["--none-left-out"]
         self.assertEqual(self.report(AS_USER, AS_ROOT, options=option).returncode, 0)
