@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-//! Registry of all 73 upstream OSS projects tracked by cave-runtime.
+//! The projects that are watched for new releases, each with the crate that it
+//! matters to.
 //!
-//! Each component in the CAVE platform documentation has a corresponding
-//! upstream project that we track for API/protocol compatibility.
-//! The cave-runtime reimplements each project's functionality in Rust+eBPF.
+//! Which project a crate follows, and in which version, says its
+//! `parity.manifest.toml`. Every one of them is here: `tests/manifests.rs`
+//! compares the two. What is watched beside them is in [`ONLY_WATCHED`].
 
 use serde::{Deserialize, Serialize};
 
@@ -82,7 +83,7 @@ pub const TRACKED_PROJECTS: &[TrackedProject] = &[
     },
     TrackedProject {
         name: "cloud-controller-manager",
-        github_repo: "kubernetes/cloud-provider",
+        github_repo: "kubernetes/kubernetes",
         cave_module: "cave-cloud-controller-manager",
         track_features: "CloudProvider trait, Node/Service/Route controllers, Hetzner + Azure providers",
         check_frequency: "weekly",
@@ -221,14 +222,6 @@ pub const TRACKED_PROJECTS: &[TrackedProject] = &[
     TrackedProject {
         name: "Cilium",
         github_repo: "cilium/cilium",
-        // 2026-05-13: was `cave-ebpf-common` — a 188-LOC shared eBPF
-        // types crate with a skeleton parity manifest (every [[files]]
-        // / [[functions]] / [[tests]] / [[surfaces]] block commented
-        // out). The kernel parity calculator therefore returned
-        // overall=0.0 for it, and the /upstream tracker page rendered
-        // "Cilium 0%" — Burak's report. The actual Cilium port lives
-        // in cave-net (36k LOC, full mapping inventory, fill_ratio =
-        // 0.9179 per its parity.manifest.toml). Remap to the real one.
         cave_module: "cave-net",
         track_features: "eBPF programs, CiliumNetworkPolicy CRD, egress gateway, kube-proxy replacement, bandwidth mgr, Hubble flow visibility, agent state machines",
         check_frequency: "biweekly",
@@ -334,7 +327,7 @@ pub const TRACKED_PROJECTS: &[TrackedProject] = &[
     TrackedProject {
         name: "Harbor",
         github_repo: "goharbor/harbor",
-        cave_module: "cave-registry",
+        cave_module: "cave-artifacts",
         track_features: "OCI distribution spec, content trust (Notary v2), replication, vulnerability scanning hooks",
         check_frequency: "monthly",
         category: "gitops",
@@ -357,15 +350,6 @@ pub const TRACKED_PROJECTS: &[TrackedProject] = &[
         check_frequency: "monthly",
         category: "gitops",
         phase: 3,
-    },
-    TrackedProject {
-        name: "Pulp",
-        github_repo: "pulp/pulpcore",
-        cave_module: "cave-registry",
-        track_features: "New repository types, content plugin API, remote sync",
-        check_frequency: "monthly",
-        category: "gitops",
-        phase: 2,
     },
     // ============================================================
     // SECURITY
@@ -477,15 +461,6 @@ pub const TRACKED_PROJECTS: &[TrackedProject] = &[
         github_repo: "BerriAI/litellm",
         cave_module: "cave-llm-gateway",
         track_features: "Provider adapters, routing strategies, budget management, model fallbacks",
-        check_frequency: "weekly",
-        category: "ai",
-        phase: 2,
-    },
-    TrackedProject {
-        name: "Ollama",
-        github_repo: "ollama/ollama",
-        cave_module: "cave-llm-gateway",
-        track_features: "Model format, API spec, GPU scheduling, quantization methods",
         check_frequency: "weekly",
         category: "ai",
         phase: 2,
@@ -667,24 +642,6 @@ pub const TRACKED_PROJECTS: &[TrackedProject] = &[
     // ============================================================
     // PHASE 4: EXTENSIONS (opt-in)
     // ============================================================
-    TrackedProject {
-        name: "Knative",
-        github_repo: "knative/serving",
-        cave_module: "cave-deploy",
-        track_features: "Serving API, autoscaling, revision management, traffic splitting",
-        check_frequency: "monthly",
-        category: "serverless",
-        phase: 4,
-    },
-    TrackedProject {
-        name: "KEDA",
-        github_repo: "kedacore/keda",
-        cave_module: "cave-ha",
-        track_features: "ScaledObject/ScaledJob API, scaler types, metrics server, Reflex Engine triggers",
-        check_frequency: "monthly",
-        category: "serverless",
-        phase: 3,
-    },
     TrackedProject {
         name: "Karpenter",
         github_repo: "kubernetes-sigs/karpenter",
@@ -1077,6 +1034,360 @@ pub const TRACKED_PROJECTS: &[TrackedProject] = &[
         category: "devex",
         phase: 3,
     },
+    // ============================================================
+    // MORE PROJECTS THAT A PARITY MANIFEST NAMES
+    // ============================================================
+    TrackedProject {
+        name: "structured-merge-diff",
+        github_repo: "kubernetes-sigs/structured-merge-diff",
+        cave_module: "cave-apiserver",
+        track_features: "Owners of fields, merge and apply of objects",
+        check_frequency: "monthly",
+        category: "Kubernetes Core",
+        phase: 1,
+    },
+    TrackedProject {
+        name: "Kubernetes (admission)",
+        github_repo: "kubernetes/kubernetes",
+        cave_module: "cave-admission",
+        track_features: "Admission plugins, webhooks, ValidatingAdmissionPolicy",
+        check_frequency: "weekly",
+        category: "Kubernetes Core",
+        phase: 1,
+    },
+    TrackedProject {
+        name: "etcd (Raft)",
+        github_repo: "etcd-io/etcd",
+        cave_module: "cave-ha",
+        track_features: "Raft: election, log, snapshots, changes of members",
+        check_frequency: "weekly",
+        category: "Kubernetes Core",
+        phase: 1,
+    },
+    TrackedProject {
+        name: "runc",
+        github_repo: "opencontainers/runc",
+        cave_module: "cave-cri",
+        track_features: "OCI runtime, namespaces, cgroups, seccomp",
+        check_frequency: "biweekly",
+        category: "Kubernetes Core",
+        phase: 1,
+    },
+    TrackedProject {
+        name: "Distribution",
+        github_repo: "distribution/distribution",
+        cave_module: "cave-registry",
+        track_features: "OCI distribution API, storage of blobs and manifests",
+        check_frequency: "monthly",
+        category: "gitops",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "Sonatype Nexus Repository",
+        github_repo: "sonatype/nexus-public",
+        cave_module: "cave-artifacts",
+        track_features: "Formats of repositories, clean-up, REST API",
+        check_frequency: "monthly",
+        category: "gitops",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "PgBouncer",
+        github_repo: "pgbouncer/pgbouncer",
+        cave_module: "cave-rdbms-operator",
+        track_features: "Pooling modes, settings, authentication",
+        check_frequency: "monthly",
+        category: "database",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "Apache Pulsar",
+        github_repo: "apache/pulsar",
+        cave_module: "cave-streams",
+        track_features: "Binary protocol, subscriptions, schemas",
+        check_frequency: "monthly",
+        category: "messaging",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "Manticore Search",
+        github_repo: "manticoresoftware/manticoresearch",
+        cave_module: "cave-search",
+        track_features: "Query language, full-text ranking, tables",
+        check_frequency: "monthly",
+        category: "search",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "Apache Arrow (Rust)",
+        github_repo: "apache/arrow-rs",
+        cave_module: "cave-lakehouse",
+        track_features: "Arrow memory format, Parquet reader and writer",
+        check_frequency: "monthly",
+        category: "lakehouse",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "Delta Lake (Rust)",
+        github_repo: "delta-io/delta-rs",
+        cave_module: "cave-lakehouse",
+        track_features: "Transaction log, table protocol versions",
+        check_frequency: "monthly",
+        category: "lakehouse",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "Apache Hudi (Rust)",
+        github_repo: "apache/hudi-rs",
+        cave_module: "cave-lakehouse",
+        track_features: "Timeline, file groups, table protocol versions",
+        check_frequency: "monthly",
+        category: "lakehouse",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "MinIO (lakehouse)",
+        github_repo: "minio/minio",
+        cave_module: "cave-lakehouse",
+        track_features: "S3 API below the tables",
+        check_frequency: "monthly",
+        category: "lakehouse",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "miekg/dns",
+        github_repo: "miekg/dns",
+        cave_module: "cave-dns",
+        track_features: "DNS messages, record types, DNSSEC",
+        check_frequency: "monthly",
+        category: "networking",
+        phase: 1,
+    },
+    TrackedProject {
+        name: "Cilium (policies and services)",
+        github_repo: "cilium/cilium",
+        cave_module: "cave-cilium",
+        track_features: "CiliumNetworkPolicy, load balancing, IPAM, mesh",
+        check_frequency: "biweekly",
+        category: "networking",
+        phase: 1,
+    },
+    TrackedProject {
+        name: "Gravitee API Management",
+        github_repo: "gravitee-io/gravitee-api-management",
+        cave_module: "cave-gateway",
+        track_features: "API lifecycle, plans, subscriptions, policies",
+        check_frequency: "monthly",
+        category: "networking",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "Jaeger",
+        github_repo: "jaegertracing/jaeger",
+        cave_module: "cave-trace",
+        track_features: "Span model, ingest, query API, sampling",
+        check_frequency: "biweekly",
+        category: "observability",
+        phase: 1,
+    },
+    TrackedProject {
+        name: "Jaeger (tracing)",
+        github_repo: "jaegertracing/jaeger",
+        cave_module: "cave-tracing",
+        track_features: "Span model and export",
+        check_frequency: "monthly",
+        category: "observability",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "nobl9-go",
+        github_repo: "nobl9/nobl9-go",
+        cave_module: "cave-slo",
+        track_features: "SLO manifests, objectives, budgeting methods",
+        check_frequency: "monthly",
+        category: "observability",
+        phase: 3,
+    },
+    TrackedProject {
+        name: "Uptime Kuma (status)",
+        github_repo: "louislam/uptime-kuma",
+        cave_module: "cave-status",
+        track_features: "Status pages, incidents",
+        check_frequency: "monthly",
+        category: "observability",
+        phase: 3,
+    },
+    TrackedProject {
+        name: "Sealed Secrets",
+        github_repo: "bitnami-labs/sealed-secrets",
+        cave_module: "cave-vault",
+        track_features: "Format of sealed secrets, scopes, renewal of keys",
+        check_frequency: "monthly",
+        category: "secrets",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "sigstore",
+        github_repo: "sigstore/sigstore",
+        cave_module: "cave-sign",
+        track_features: "Signature algorithms, keys, payload formats",
+        check_frequency: "monthly",
+        category: "security",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "Kyverno",
+        github_repo: "kyverno/kyverno",
+        cave_module: "cave-policy",
+        track_features: "Policy CRDs, match and exclude, validate and mutate",
+        check_frequency: "monthly",
+        category: "security",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "Falco plugins",
+        github_repo: "falcosecurity/plugins",
+        cave_module: "cave-falco",
+        track_features: "Plugin API, events of the Kubernetes audit log",
+        check_frequency: "monthly",
+        category: "security",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "Trivy (security facade)",
+        github_repo: "aquasecurity/trivy",
+        cave_module: "cave-security",
+        track_features: "Scan results, vulnerability matching, VEX",
+        check_frequency: "biweekly",
+        category: "security",
+        phase: 3,
+    },
+    TrackedProject {
+        name: "DependencyTrack (vulnerabilities)",
+        github_repo: "DependencyTrack/dependency-track",
+        cave_module: "cave-vulns",
+        track_features: "Analysis states, findings, policy violations",
+        check_frequency: "monthly",
+        category: "security",
+        phase: 3,
+    },
+    TrackedProject {
+        name: "SonarQube (lint)",
+        github_repo: "SonarSource/sonarqube",
+        cave_module: "cave-lint",
+        track_features: "Rules and quality profiles",
+        check_frequency: "monthly",
+        category: "security",
+        phase: 3,
+    },
+    TrackedProject {
+        name: "step-ca (ACME)",
+        github_repo: "smallstep/certificates",
+        cave_module: "cave-acme",
+        track_features: "ACME server, challenges, orders",
+        check_frequency: "monthly",
+        category: "security",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "step-ca (PKI)",
+        github_repo: "smallstep/certificates",
+        cave_module: "cave-pki",
+        track_features: "Certificate authority, provisioners, renewal",
+        check_frequency: "monthly",
+        category: "security",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "Backstage (docs)",
+        github_repo: "backstage/backstage",
+        cave_module: "cave-docs",
+        track_features: "API documentation plugin",
+        check_frequency: "monthly",
+        category: "devex",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "Backstage (portal API)",
+        github_repo: "backstage/backstage",
+        cave_module: "cave-portal-api",
+        track_features: "Backend plugins, catalog API",
+        check_frequency: "monthly",
+        category: "devex",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "Backstage (portal web)",
+        github_repo: "backstage/backstage",
+        cave_module: "cave-portal-web",
+        track_features: "Frontend plugins, pages",
+        check_frequency: "monthly",
+        category: "devex",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "Backstage (scaffolder)",
+        github_repo: "backstage/backstage",
+        cave_module: "cave-scaffold",
+        track_features: "Templates and actions of the scaffolder",
+        check_frequency: "monthly",
+        category: "devex",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "Backstage (TechDocs)",
+        github_repo: "backstage/backstage",
+        cave_module: "cave-techdocs",
+        track_features: "Building, publishing and showing TechDocs",
+        check_frequency: "monthly",
+        category: "devex",
+        phase: 2,
+    },
+    TrackedProject {
+        name: "towncrier",
+        github_repo: "twisted/towncrier",
+        cave_module: "cave-changelog",
+        track_features: "News fragments, categories, rendering",
+        check_frequency: "monthly",
+        category: "devex",
+        phase: 3,
+    },
+    TrackedProject {
+        name: "Zed (GPUI)",
+        github_repo: "zed-industries/zed",
+        cave_module: "cave-desktop",
+        track_features: "GPUI: elements, windows, text",
+        check_frequency: "monthly",
+        category: "devex",
+        phase: 4,
+    },
+    TrackedProject {
+        name: "OpenCost (allocation)",
+        github_repo: "opencost/opencost",
+        cave_module: "cave-cost-alloc",
+        track_features: "Allocation of costs, shared and idle costs",
+        check_frequency: "monthly",
+        category: "operations",
+        phase: 3,
+    },
+];
+
+/// The entries that no crate follows, as (crate, project): they are watched for
+/// news, and the parity manifest of the crate does not name them.
+pub const ONLY_WATCHED: &[(&str, &str)] = &[
+    ("cave-admission", "sigstore/policy-controller"),
+    ("cave-ai-obs", "mlflow/mlflow"),
+    ("cave-docs", "Apicurio/apicurio-registry"),
+    ("cave-forensics", "cilium/hubble"),
+    ("cave-knative", "knative/eventing"),
+    ("cave-metrics", "thanos-io/thanos"),
+    ("cave-policy", "permitio/opal"),
+    ("cave-registry", "go-gitea/gitea"),
+    ("cave-search", "opensearch-project/OpenSearch"),
+    ("cave-slo", "grafana/k6"),
+    ("cave-streams", "strimzi/strimzi-kafka-operator"),
+    ("cave-trace", "grafana/tempo"),
+    ("cave-trace", "open-telemetry/opentelemetry-collector"),
 ];
 
 #[cfg(test)]
@@ -1181,10 +1492,8 @@ mod tests {
 
     #[test]
     fn cilium_project_maps_to_cave_net_not_cave_ebpf_common() {
-        // Regression for the 2026-05-13 "Cilium 0%" bug: previously
-        // mapped to cave-ebpf-common (a 188-LOC shared types crate
-        // with a skeleton manifest, kernel parity = 0.0). The actual
-        // Cilium port lives in cave-net (36k LOC, fill_ratio = 0.9179).
+        // It was `cave-ebpf-common` once, which has shared types and follows
+        // no project.
         let cilium = TRACKED_PROJECTS
             .iter()
             .find(|p| p.name == "Cilium" && p.github_repo == "cilium/cilium")

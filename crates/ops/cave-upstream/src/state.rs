@@ -13,7 +13,7 @@
 //! ## Why not sled?
 //!
 //! sled is multi-file and has its own recovery semantics; for a daemon that
-//! polls 66 repos every 15 minutes the entire state is small (a few hundred
+//! polls every project every 15 minutes the entire state is small (a few hundred
 //! KB at most) and the simplicity of "load whole file → mutate → atomic
 //! rename" makes operational debugging much easier. Operators can `cat` the
 //! file, hand-edit it to force a re-poll, etc.

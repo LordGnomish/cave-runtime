@@ -82,6 +82,12 @@ registry. Anyone adding a new upstream edits one file
 (`crates/cave-upstream/src/projects.rs`) and both the local LaunchAgent
 and the GHA workflow pick it up.
 
+Which project a crate follows, and in which version, says its
+`parity.manifest.toml`. `crates/ops/cave-upstream/tests/manifests.rs` wants every
+one of them in the registry, for that crate, and every other entry in
+`ONLY_WATCHED`. (Added on 2026-12-29. The figures of 66 projects in this record
+are those of the day it was written.)
+
 ### Persistence
 
 State is one JSON file (`upstream-state.json`) holding per-repo

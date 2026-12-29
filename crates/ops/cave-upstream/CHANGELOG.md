@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- Every project that a parity manifest names is watched, and for the crate that
+  names it. Before, 39 such pairs of a crate and a project were missing. What is
+  watched and followed by no crate is in `ONLY_WATCHED`.
 - The repository of this project is not among the ones that are watched.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.

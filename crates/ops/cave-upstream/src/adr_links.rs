@@ -29,7 +29,6 @@ pub const ADR_LINKS: &[(&str, &[&str])] = &[
         "kubernetes/kubernetes",
         &["ADR-RUNTIME-STACK-001", "ADR-003"],
     ),
-    ("kubernetes/cloud-provider", &["ADR-RUNTIME-STACK-001"]),
     // ── Networking / mesh / gateway ────────────────────────────────────────
     ("cilium/cilium", &["ADR-004", "ADR-014"]),
     ("cilium/hubble", &["ADR-004"]),

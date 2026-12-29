@@ -108,7 +108,7 @@ async fn main() -> anyhow::Result<()> {
     if cfg.github_token.is_none() {
         warn!(
             "no GITHUB_TOKEN configured — falling back to anonymous limits \
-             (60 req/h, NOT enough for 66 repos × 4 ticks/h)"
+             (60 req/h, not enough for all projects)"
         );
     }
 

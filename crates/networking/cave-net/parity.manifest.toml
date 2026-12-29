@@ -107,7 +107,6 @@ gap          = "new in v1.20: the subnets of the routing mode `hybrid`"
 upstream_pkg = "pkg/act/"
 local_files  = ["src/cilium/act.rs"]
 
-
 [[skipped]]
 upstream_pkg = "pkg/alignchecker/"
 reason       = "stdlib-analog"
@@ -126,8 +125,6 @@ original_note = ""
 upstream_pkg = "pkg/auth/"
 local_files  = ["src/cilium/auth.rs"]
 
-
-
 [[skipped]]
 upstream_pkg = "pkg/backoff/"
 reason       = "stdlib-analog"
@@ -136,7 +133,6 @@ original_note = ""
 [[mapped]]
 upstream_pkg = "pkg/bgp/"
 local_files  = ["src/cilium/bgp_types.rs"]
-
 
 [[skipped]]
 upstream_pkg = "pkg/bufuuid/"
@@ -399,7 +395,6 @@ local_files  = ["src/cilium/maglev.rs"]
 upstream_pkg = "pkg/maps/"
 local_files  = ["src/cilium/bpf_dump.rs", "src/cilium/bpfmaps.rs", "src/cilium/conntrack.rs", "src/cilium/maps_gc.rs", "src/cilium/policy.rs", "src/cilium/tunnel.rs"]
 
-
 [[mapped]]
 upstream_pkg = "pkg/metrics/"
 local_files  = ["src/cilium/metrics.rs"]
@@ -408,11 +403,9 @@ local_files  = ["src/cilium/metrics.rs"]
 upstream_pkg = "pkg/monitor/"
 local_files  = ["src/cilium/hubble_metrics.rs"]
 
-
 [[mapped]]
 upstream_pkg = "pkg/mtu/"
 local_files  = ["src/cilium/tunnel.rs"]
-
 
 [[skipped]]
 upstream_pkg = "pkg/murmur3/"
@@ -582,7 +575,6 @@ local_files  = ["src/cilium/xds.rs"]
 [[mapped]]
 upstream_pkg = "pkg/ztunnel/"
 local_files  = ["src/cilium/ztunnel.rs"]
-
 
 [[skipped]]
 upstream_pkg = "clustermesh-apiserver/"
@@ -893,98 +885,6 @@ file          = "src/cilium/agent_api.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
 
-[[tests]]
-upstream_test = "TestPodEvent"
-local_test    = "test_pod_network"
-
-[[tests]]
-upstream_test = "TestServiceEntry"
-local_test    = "test_service_entry"
-
-[[tests]]
-upstream_test = "TestPolicyDefaultDeny"
-local_test    = "test_network_policy_default_deny"
-
-[[tests]]
-upstream_test = "TestFlowRecord"
-local_test    = "test_flow_record"
-
-[[tests]]
-upstream_test = "TestAllocateIP"
-local_test    = "test_allocate_pod_ip"
-
-[[tests]]
-upstream_test = "TestReleaseIP"
-local_test    = "test_release_pod_ip"
-
-[[tests]]
-upstream_test = "TestServiceUpsert"
-local_test    = "test_service_registration"
-
-[[tests]]
-upstream_test = "TestNoPoliciesAllow"
-local_test    = "test_default_allow_no_policies"
-
-[[tests]]
-upstream_test = "TestEmptyIngressDeny"
-local_test    = "test_default_deny_with_empty_ingress"
-
-[[tests]]
-upstream_test = "TestFlowParse"
-local_test    = "test_flow_recording"
-
-[[tests]]
-upstream_test = "TestIPAllocationStride"
-local_test    = "test_pod_ip_allocation_crosses_third_octet"
-
-[[tests]]
-upstream_test = "TestDeleteServiceDropsEntry"
-local_test    = "test_remove_service_drops_entry"
-
-[[tests]]
-upstream_test = "TestEndpointsReplace"
-local_test    = "test_update_endpoints_replaces_set"
-
-[[tests]]
-upstream_test = "TestPolicyRoundTrip"
-local_test    = "test_apply_then_remove_policy_round_trip"
-
-[[tests]]
-upstream_test = "TestSelectorScopesMatch"
-local_test    = "test_check_policy_pod_selector_scopes_match"
-
-[[tests]]
-upstream_test = "TestSelectorScopesDeny"
-local_test    = "test_check_policy_pod_selector_match_denies"
-
-[[tests]]
-upstream_test = "TestPolicyNamespaceIsolation"
-local_test    = "test_check_policy_isolated_per_namespace"
-
-[[tests]]
-upstream_test = "TestReleaseNamespaceScoped"
-local_test    = "test_release_pod_ip_is_namespace_scoped"
-
-[[tests]]
-upstream_test = "TestEndpointKindLabels"
-local_test    = "test_kind_labels_match_cli_output"
-
-[[tests]]
-upstream_test = "TestSerdeRoundTrip"
-local_test    = "test_serde_round_trip"
-
-[[tests]]
-upstream_test = "TestAuthModeDisabled"
-local_test    = "auth_mode_disabled_resolves_to_not_required"
-
-[[tests]]
-upstream_test = "TestAuthModeAlwaysFail"
-local_test    = "auth_mode_always_fail_resolves_to_denied"
-
-[[tests]]
-upstream_test = "TestSpireSVIDRegister"
-local_test    = "svid_register_valid_succeeds"
-
 # ── Surface mappings ─────────────────────────────────────────────────────────
 # Cilium agent v1 REST routes (declared in src/cilium/agent_api.rs).
 
@@ -1071,7 +971,6 @@ local_path    = "/api/net/pods"
 last_audit  = "2026-05-12"
 infra_only  = false
 
-
 [portal_ui]
 upstream_ui  = "Hubble UI (Cilium)"
 upstream_url = "https://docs.cilium.io/en/stable/observability/hubble/hubble-ui/"
@@ -1086,265 +985,21 @@ last_audit   = "2026-05-11"
 # (2026-05-13 upstream-test-port batch).
 
 [behavioral_parity]
-audit_scope = "identity/cache + endpoint/endpoint + policy/{api,cidr,l4,distillery} + L7 HTTP + lxc/ctmap/policymap via ebpf_sim userspace simulation (cilium v1.19.3)"
-audit_at    = "2026-05-14"
-# (ported + skipped-with-reason) / total across all [[upstream_test]] blocks.
-# Sweep 2026-05-14: 21/24 → 26/31 — 3 missing flipped to ported (world_fallback +
-# TestL7HTTPMatch + TestLxcMapUpdate/TestConntrackV4/TestPolicyMapV4 via ebpf_sim),
-# 4 new honest "missing" entries added (real kernel/clang dependencies).
-ratio       = 0.8387
-mapped      = 26
-missing     = 5
-total       = 31
+audit_scope = "identity/cache (cilium v1.20.6)"
+audit_at    = "2026-12-29"
 
 [[upstream_test]]
 upstream_path  = "pkg/identity/cache/local_test.go"
-upstream_name  = "TestLocalIdentityCache/first_alloc_is_min_local_id"
+upstream_name  = "TestLocalIdentityCache"
 cave_path      = "tests/upstream_port.rs"
 cave_test_name = "upstream_local_identity_cache_first_alloc_is_min_local_id"
-status         = "ported"
+status         = "partial"
 notes          = "First non-reserved allocation starts at MIN_LOCAL_IDENTITY = 256."
 
 [[upstream_test]]
 upstream_path  = "pkg/identity/cache/local_test.go"
-upstream_name  = "TestLocalIdentityCache/same_labels_same_id"
+upstream_name  = "TestLocalIdentityCache"
 cave_path      = "tests/upstream_port.rs"
 cave_test_name = "upstream_local_identity_cache_same_labels_same_id"
-status         = "ported"
+status         = "partial"
 notes          = "Idempotent allocation — repeated lookup returns the same id."
-
-[[upstream_test]]
-upstream_path  = "pkg/identity/cache/local_test.go"
-upstream_name  = "TestLocalIdentityCache/labels_order_independent"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_local_identity_cache_label_order_does_not_affect_id"
-status         = "ported"
-notes          = "Labels.Sort normalisation — input order ≠ id key."
-
-[[upstream_test]]
-upstream_path  = "pkg/identity/numericidentity_test.go"
-upstream_name  = "TestReservedIdentity/host"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_reserved_identity_for_host_resolves_to_id_host"
-status         = "ported"
-notes          = "reserved:host → ID_HOST (1)."
-
-[[upstream_test]]
-upstream_path  = "pkg/identity/numericidentity_test.go"
-upstream_name  = "TestReservedIdentity/world"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_reserved_identity_for_world_resolves_to_id_world"
-status         = "ported"
-notes          = "reserved:world → ID_WORLD (2)."
-
-[[upstream_test]]
-upstream_path  = "pkg/identity/numericidentity_test.go"
-upstream_name  = "TestReservedIdentity/unknown_returns_zero"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_reserved_identity_for_unknown_reserved_label_is_none"
-status         = "ported"
-notes          = "Unknown reserved name → None (upstream returns 0)."
-
-[[upstream_test]]
-upstream_path  = "pkg/identity/cache/local_test.go"
-upstream_name  = "TestLocalIdentityCache/reserved_does_not_consume_slot"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_reserved_label_does_not_consume_local_slot"
-status         = "ported"
-notes          = "Allocating reserved labels returns reserved id, doesn't advance next_id."
-
-[[upstream_test]]
-upstream_path  = "pkg/endpoint/endpoint_test.go"
-upstream_name  = "TestEndpoint/state_transitions_creating_to_ready"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_endpoint_state_transitions_creating_to_ready"
-status         = "ported"
-notes          = "Creating → WaitingForIdentity → Ready state machine."
-
-[[upstream_test]]
-upstream_path  = "pkg/endpoint/endpoint_test.go"
-upstream_name  = "TestEndpoint/bad_transition_rejected"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_endpoint_bad_state_transition_rejected"
-status         = "ported"
-notes          = "SetState rejects Creating → Ready (must go via WaitingForIdentity)."
-
-[[upstream_test]]
-upstream_path  = "pkg/endpoint/endpoint_test.go"
-upstream_name  = "TestEndpoint/lookup_by_pod_ip"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_endpoint_lookup_by_pod_ip_returns_endpoint"
-status         = "ported"
-notes          = "Reverse index: pod IP → endpoint."
-
-[[upstream_test]]
-upstream_path  = "pkg/endpoint/endpoint_test.go"
-upstream_name  = "TestEndpointManager/duplicate_id_errors"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_endpoint_manager_insert_duplicate_id_errors"
-status         = "ported"
-notes          = "Insert with same id → DuplicateId."
-
-[[upstream_test]]
-upstream_path  = "bpf/bpf_lxc.c::cil_from_container"
-upstream_name  = "TestProgramChain/persists_into_endpoint"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_endpoint_set_program_chain_persists"
-status         = "ported"
-notes          = "Per-endpoint BPF tail-call chain model (FromContainer → Conntrack → Policy → ToLxc)."
-
-[[upstream_test]]
-upstream_path  = "pkg/policy/api/selector_test.go"
-upstream_name  = "TestEndpointSelector/match_labels_AND_semantics"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_endpoint_selector_match_labels_AND_semantics"
-status         = "ported"
-notes          = "match_labels — every key/value AND-conjoined."
-
-[[upstream_test]]
-upstream_path  = "pkg/policy/api/selector_test.go"
-upstream_name  = "TestEndpointSelector/In_operator"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_endpoint_selector_in_operator_matches_value_in_set"
-status         = "ported"
-notes          = "matchExpressions In operator — value in set."
-
-[[upstream_test]]
-upstream_path  = "pkg/policy/l4_test.go"
-upstream_name  = "TestProtoMatch/Any_excludes_ICMP"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_l4_protocol_any_covers_tcp_udp_sctp_but_not_icmp"
-status         = "ported"
-notes          = "Cilium spec — Any covers L4 (TCP/UDP/SCTP) but not ICMP."
-
-[[upstream_test]]
-upstream_path  = "pkg/policy/l4_test.go"
-upstream_name  = "TestPortRule/port_zero_is_wildcard"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_l4_port_zero_in_rule_matches_any_wire_port"
-status         = "ported"
-notes          = "PortProtocol with port=0 matches any port; protocol mismatch still rejects."
-
-[[upstream_test]]
-upstream_path  = "pkg/policy/cidr_test.go"
-upstream_name  = "TestCIDRRule/contains_inside_cidr"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_cidr_rule_contains_address_inside_cidr"
-status         = "ported"
-notes          = "Address inside cidr → true; outside → false."
-
-[[upstream_test]]
-upstream_path  = "pkg/policy/cidr_test.go"
-upstream_name  = "TestCIDRRule/except_subblock_excluded"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_cidr_rule_except_subblock_excluded"
-status         = "ported"
-notes          = "Except subblock excludes addresses within outer cidr."
-
-[[upstream_test]]
-upstream_path  = "pkg/policy/distillery_test.go"
-upstream_name  = "TestPolicyMap/default_deny_when_enforced"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_policy_map_default_deny_when_enforced_no_match"
-status         = "ported"
-notes          = "ingress_enforced + no match → Deny."
-
-[[upstream_test]]
-upstream_path  = "pkg/policy/distillery_test.go"
-upstream_name  = "TestPolicyMap/exact_allow_overrides_default_deny"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_policy_map_exact_match_allow_overrides_default_deny"
-status         = "ported"
-notes          = "Explicit allow precedence — beats default-deny."
-
-[[upstream_test]]
-upstream_path  = "pkg/policy/distillery_test.go"
-upstream_name  = "TestPolicyMap/wildcard_port_zero_covers_specific"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_policy_map_wildcard_port_zero_covers_specific_port"
-status         = "ported"
-notes          = "Map lookup precedence — (peer, port=0, exact-proto) covers (peer, P, exact-proto)."
-
-# 2026-05-14 — three "missing" entries below are now ported via the
-# `ebpf_sim/` userspace simulator + a direct upstream port. See
-# `docs/synergy/cave-net-ebpf-userspace-sim-2026-05-14.md`.
-
-[[upstream_test]]
-upstream_path  = "pkg/policy/distillery_test.go"
-upstream_name  = "TestPolicyMap/world_fallback_for_non_cluster_peer"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_policy_map_world_fallback_for_non_cluster_peer"
-status         = "ported"
-notes          = "Direct upstream port. Validates PolicyMap precedence step 5 (ID_ALL world entry catches non-cluster peers when no other rule matches)."
-
-[[upstream_test]]
-upstream_path  = "pkg/policy/l7_test.go"
-upstream_name  = "TestL7HTTPMatch"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_l7_http_match_method_path_host_header"
-status         = "ported"
-notes          = "Direct upstream port. Covers HTTP rule matching across method / exact-path / host / required-header. Six scenarios: all-match Allow, wrong method/path/host/header Deny, missing header Deny."
-
-[[upstream_test]]
-upstream_path  = "pkg/maps/lxcmap/lxcmap_test.go"
-upstream_name  = "TestLxcMapUpdate"
-cave_path      = "src/ebpf_sim/bpf_lxc_sim.rs"
-cave_test_name = "upstream_test_lxc_map_update_create_replace_delete_cycle"
-status         = "ported"
-notes          = "Userspace simulation via `ebpf_sim::bpf_lxc_sim`. Covers insert → replace identity → delete → second-delete-is-error cycle. Companion NoExist-flag-rejects-duplicate test in the same module."
-
-[[upstream_test]]
-upstream_path  = "pkg/maps/ctmap/ctmap_test.go"
-upstream_name  = "TestConntrackV4"
-cave_path      = "src/ebpf_sim/conntrack_sim.rs"
-cave_test_name = "upstream_test_conntrack_v4_new_then_established"
-status         = "ported"
-notes          = "Userspace simulation. CT entry New → Established with packet counter bump; expiration semantics tested separately; ingress/egress key isolation enforced."
-
-[[upstream_test]]
-upstream_path  = "pkg/maps/policymap/policymap_test.go"
-upstream_name  = "TestPolicyMapV4"
-cave_path      = "src/ebpf_sim/bpf_host_sim.rs"
-cave_test_name = "upstream_test_policy_map_v4_exact_match_beats_wildcard"
-status         = "ported"
-notes          = "Userspace simulation. Six scenarios: exact-match precedence, wildcard-port fallback, default-deny, world fallback (ID_ALL precedence step 4), wildcard-proto, audit-mode-as-allow, direction isolation."
-
-[[upstream_test]]
-upstream_path  = "bpf/tests/datapath_test.sh"
-upstream_name  = "BPF datapath integration (kernel)"
-cave_path      = "—"
-cave_test_name = "—"
-status         = "missing"
-notes          = "DELIBERATELY skipped — kernel hot-path needs a Linux kernel + clang toolchain to compile the BPF objects and an isolated network namespace to attach them. cave-net's userspace simulation (`ebpf_sim/`) covers the control-plane state machine (maps + verdict tables + conntrack expiry); the packet-emulator part (header parsing, checksum updates, tail-call chain attachment) is out of scope and requires a separate per-kernel-version test harness."
-
-[[upstream_test]]
-upstream_path  = "bpf/tests/xdp_test.sh"
-upstream_name  = "XDP fast-path datapath"
-cave_path      = "—"
-cave_test_name = "—"
-status         = "missing"
-notes          = "Same dependency as datapath_test.sh — kernel + clang + XDP-capable NIC."
-
-[[upstream_test]]
-upstream_path  = "pkg/datapath/loader/loader_test.go"
-upstream_name  = "TestLoaderReloadEndpointBPF"
-cave_path      = "—"
-cave_test_name = "—"
-status         = "missing"
-notes          = "Loader compiles BPF objects with clang and pins them in /sys/fs/bpf. cave-net doesn't ship a compiler-bundled binary so this test is out of reach."
-
-[[upstream_test]]
-upstream_path  = "pkg/maps/lbmap/lbmap_test.go"
-upstream_name  = "TestLBMapV4ServiceUpsert"
-cave_path      = "—"
-cave_test_name = "—"
-status         = "missing"
-notes          = "Load-balancer service map — next userspace sim sweep can pick this up via the same ebpf_sim::Map primitives. Out of scope for this batch."
-
-[[upstream_test]]
-upstream_path  = "pkg/maps/encrypt/encrypt_test.go"
-upstream_name  = "TestEncryptKeyRotation"
-cave_path      = "—"
-cave_test_name = "—"
-status         = "missing"
-notes          = "WireGuard / IPsec key-rotation map — same ebpf_sim shape applies, deferred to next sweep."
