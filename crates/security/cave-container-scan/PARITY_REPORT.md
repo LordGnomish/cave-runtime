@@ -60,4 +60,4 @@ Bonus gate 9 (Charter v2 surface integrity): `cave_container_scan::{router, new_
 
 ## ADR
 
-(No dedicated ADR — Trivy mapping lives in [docs/upstream-attribution.md](../../docs/upstream-attribution.md). cave-vulns / cave-scan / cave-sbom have their own ADRs in `docs/adr/`.)
+(No dedicated ADR — Trivy mapping lives in [docs/upstream-attribution.md](../../../docs/upstream-attribution.md). cave-vulns / cave-scan / cave-sbom have their own ADRs in `docs/adr/`.)
