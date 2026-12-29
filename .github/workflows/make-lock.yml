@@ -1,0 +1,25 @@
+# Only for this branch, and gone before the merge: it writes actions.lock with the tool of GitHub.
+name: Make the lock file
+on:
+  push:
+    branches:
+      - claude/C17-3-fixed-commits
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm .github/workflows/make-lock.yml
+          gh extension install github/gh-actions-lock --pin v0.5.1
+          gh actions-lock --no-narrow
+          gh actions-lock --verify
+          sha256sum .github/workflows/actions.lock
+          echo BEGIN; base64 -w 200 .github/workflows/actions.lock; echo END
