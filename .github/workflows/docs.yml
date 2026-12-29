@@ -1,42 +1,41 @@
 name: Docs
 
-# Markdown hygiene for the docs/ tree + repo-root README.
+# Markdown hygiene.
 #
-# Two passes:
-#   1. markdownlint  — style/structure (heading levels, list indent,
-#                       trailing whitespace, etc.). Soft gate: warnings
-#                       surface in the job log but don't fail PRs.
-#   2. lychee        — broken link checker. Hard gate on PR-touched
-#                       docs only (avoid flaky failures from upstream
-#                       links rotting in unrelated files).
+# Three passes:
+#   1. markdownlint       — style/structure (heading levels, list indent,
+#                           trailing whitespace, etc.). Soft gate: warnings
+#                           surface in the job log but don't fail PRs.
+#   2. lychee             — links from one file of ours to another, in every
+#                           Markdown file. Hard gate. It runs for every
+#                           change, because a link also breaks when the file
+#                           that it leads to goes, and it takes no second.
+#   3. addresses outside  — the same program asks the addresses of others,
+#                           once a week. What they do turns nothing red here:
+#                           an issue says which ones do not answer.
 #
 # The Rust `cargo doc -- -D warnings` gate lives in ci.yml's `doc` job;
 # this workflow is markdown-only.
 
 on:
   pull_request:
-    paths:
-      - "**/*.md"
-      - ".github/workflows/docs.yml"
-      - ".markdownlint.json"
-      - ".lycheeignore"
   push:
     branches: [main]
-    paths:
-      - "**/*.md"
-      - ".github/workflows/docs.yml"
+  schedule:
+    - cron: "41 4 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: docs-${{ github.ref }}
+  group: docs-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   markdownlint:
     name: markdownlint
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -53,42 +52,51 @@ jobs:
 
   lychee-links:
     name: lychee link check
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Resolve changed markdown files
-        id: changed
-        # On PR: only check files this PR actually touched. On
-        # push/dispatch: check everything under docs/.
-        run: |
-          set -euo pipefail
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            # actions/checkout leaves a depth-1 clone of the PR's merge
-            # commit (HEAD); the PR head commit is not in it, so it cannot
-            # be diffed. Fetch the base and diff it against the merge
-            # commit, whose tree is the base plus this PR's changes.
-            BASE="${{ github.event.pull_request.base.sha }}"
-            git fetch --no-tags --depth=50 origin "$BASE" || true
-            FILES=$(git diff --name-only --diff-filter=AM "$BASE" HEAD -- '*.md' | tr '\n' ' ')
-          else
-            FILES=$(git ls-files 'docs/*.md' 'docs/**/*.md' 'README.md' | tr '\n' ' ')
-          fi
-          if [ -z "${FILES// /}" ]; then
-            echo "no markdown files to scan"
-            echo "files=" >> "$GITHUB_OUTPUT"
-          else
-            echo "files=$FILES" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Run lychee
-        if: steps.changed.outputs.files != ''
         uses: lycheeverse/lychee-action@v2
         with:
-          args: |
-            --no-progress
-            --max-concurrency 4
-            --timeout 30
-            --accept 200,206,429
-            ${{ steps.changed.outputs.files }}
+          args: --offline --no-progress --hidden '**/*.md'
           fail: true
+
+      - name: It notices a broken link, also where a name has a space
+        run: |
+          mkdir "$RUNNER_TEMP/a folder" && cd "$RUNNER_TEMP/a folder"
+          echo '[to itself](a%20page.md)' > 'a page.md'
+          echo '[to nothing](no%20page.md)' > broken.md
+          lychee --offline --no-progress 'a page.md'
+          ended=0; lychee --offline --no-progress broken.md || ended=$?
+          test "$ended" = 2
+
+  addresses-outside:
+    name: addresses outside
+    if: github.ref == 'refs/heads/main' && contains('schedule workflow_dispatch', github.event_name)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency: addresses-outside
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+
+      # If it finds no address at all, or cannot be fetched, this step is red
+      # and the issue stays as it is.
+      - name: Run lychee
+        id: lychee
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: >-
+            --no-progress --scheme http --scheme https --max-concurrency 4
+            --timeout 30 --accept 200,206,429 README.md 'docs/**/*.md'
+          output: addresses.md
+          fail: false
+
+      - name: An issue says which ones do not answer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/outside_links.py addresses.md "${{ steps.lychee.outputs.exit_code }}"
