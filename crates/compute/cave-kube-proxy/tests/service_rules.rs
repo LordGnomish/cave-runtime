@@ -20,14 +20,16 @@ use net::{Net, WAIT, run, talk, talk_udp};
 use serde_json::{Value, json};
 use std::io::ErrorKind;
 use std::net::UdpSocket;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 const SECOND: Duration = Duration::from_secs(1);
 const TABLE: &str = "table inet cave_services";
+/// The test that keeps half of the processor busy, for as long as it runs.
+const BUSY: &str = "no_new_connection_is_lost_in_thousands_of_changes";
 
 /// Runs the test on a node of its own, or says why not.
 fn on_a_node<F, Fut>(test: &str, pods: usize, body: F)
@@ -35,6 +37,13 @@ where
     F: FnOnce(Arc<Net>) -> Fut + Send + 'static,
     Fut: Future<Output = ()>,
 {
+    // The tests run side by side, and some of them allow a change one second. So
+    // the busy one waits for the others, and they wait for it.
+    static PROCESSOR: RwLock<()> = RwLock::new(());
+    let (_beside, _alone) = match test == BUSY {
+        true => (None, Some(PROCESSOR.write())),
+        false => (Some(PROCESSOR.read()), None),
+    };
     // What the program says is shown with a test that fails.
     let _ = tracing_subscriber::fmt()
         .with_max_level(tracing_subscriber::filter::LevelFilter::INFO)
@@ -653,6 +662,99 @@ fn open_connections_go_on_while_rules_change() {
             assert!(talk(&open).unwrap().starts_with("pod0"));
         },
     );
+}
+
+/// The rules of a service that the program has made, one after the other in
+/// quick turns, with many new connections: each of them ends at an endpoint.
+/// The kernel remembers where it led the first packet of a connection, so one
+/// that goes wrong there is lost.
+#[test]
+fn no_new_connection_is_lost_in_thousands_of_changes() {
+    on_a_node(
+        "no_new_connection_is_lost_in_thousands_of_changes",
+        3,
+        |net| async move {
+            const CHAIN: &str = "inet cave_services all4/shop/web/tcp/80";
+            let (_api, client) = begin(&net, 3).await;
+            // Each with an address of its own: the client has some 28,000 ports for
+            // one, and none of them comes back in this time.
+            const MOST: usize = 1500;
+            for (affinity, ip) in [("None", "192.0.2.10"), ("ClientIP", "192.0.2.11")] {
+                let spec = json!({
+                    "clusterIP": ip, "ports": http_port(), "sessionAffinity": affinity,
+                });
+                put_service(&client, "shop", "web", spec).await;
+                endpoints(&client, "web", json!([pod(0), pod(1)])).await;
+                let rules = Rules::start(client.clone(), config(&net)).await;
+                let listed = net.list(&format!("chain {CHAIN}")).unwrap();
+                rules.stop().await;
+                let line = |l: &str| l.trim().starts_with("meta") || l.trim().contains("goto");
+                let own = listed.lines().filter(|l| line(l));
+                let own = own.map(|l| format!("; add rule {CHAIN} {}", l.trim()));
+                // Whoever is in the set of an endpoint does not come to the map.
+                let sets = listed.split('@').skip(1).flat_map(|l| l.split(' ').next());
+                let sets = sets.map(|set| format!("; flush set inet cave_services {set}"));
+                // The same rules again are new ones for the kernel.
+                let change = own.chain(sets).collect::<String>();
+                let change = format!("flush chain {CHAIN}{change}\n");
+                assert!(change.contains("numgen random mod 2"), "{listed}");
+                assert_eq!(change.contains("flush set"), affinity == "ClientIP");
+
+                let stop = Arc::new(AtomicBool::new(false));
+                let mut clients = Vec::new();
+                for _ in 0..12 {
+                    let stopped = Arc::clone(&stop);
+                    clients.push(net.inside("outside", move || {
+                        let (mut count, mut lost) = (0, Vec::new());
+                        while count + lost.len() < MOST && !stopped.load(Ordering::Relaxed) {
+                            let to = format!("{ip}:80").parse().unwrap();
+                            match std::net::TcpStream::connect_timeout(&to, WAIT) {
+                                Ok(stream) => {
+                                    talk(&stream).unwrap();
+                                    count += 1;
+                                }
+                                Err(error) => lost.push(error.kind()),
+                            }
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        (count, lost)
+                    }));
+                }
+                let changes = net.inside("node", move || quickly(&change, 4 * SECOND));
+                let changes = changes.join().unwrap();
+                stop.store(true, Ordering::Relaxed);
+                let each: Vec<(usize, Vec<ErrorKind>)> =
+                    clients.into_iter().map(|c| c.join().unwrap()).collect();
+                let count: usize = each.iter().map(|(count, _)| count).sum();
+                let lost: Vec<&ErrorKind> = each.iter().flat_map(|(_, lost)| lost).collect();
+                assert!(count > 100 && changes > 100, "{count} in {changes} changes");
+                assert!(
+                    lost.is_empty(),
+                    "{affinity}: {lost:?} of {count} in {changes} changes"
+                );
+            }
+        },
+    );
+}
+
+/// Gives `change` to `nft` again and again for as long as `time`, and says how
+/// often.
+fn quickly(change: &str, time: Duration) -> usize {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut nft = Command::new("nft");
+    let nft = nft.arg("-i").stdin(Stdio::piped()).stdout(Stdio::null());
+    let mut nft = nft.spawn().unwrap();
+    let mut to = nft.stdin.take().unwrap();
+    let begin = Instant::now();
+    let mut changes = 0;
+    while begin.elapsed() < time {
+        to.write_all(change.as_bytes()).unwrap();
+        changes += 1;
+    }
+    drop(to);
+    assert!(nft.wait().unwrap().success());
+    changes
 }
 
 #[test]

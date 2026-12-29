@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from aquasecurity/trivy-db, Apache-2.0: Copyright 2019-2020 Aqua Security Software Ltd.
 // Source: aquasecurity/trivy-db@2034dd8 pkg/vulnsrc/ghsa/ghsa.go
 //! GitHub Security Advisories feed parser.
 //!

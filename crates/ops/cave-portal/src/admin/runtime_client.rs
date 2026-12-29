@@ -48,6 +48,8 @@ pub enum RuntimeError {
         #[source]
         source: KubeconfigError,
     },
+    #[error("no client for the apiserver: {0}")]
+    NoClient(String),
     #[error("resource {resource:?} is not wired against the live apiserver yet")]
     NotWired { resource: &'static str },
 }
@@ -347,13 +349,13 @@ impl ApiserverClient {
 
 #[async_trait]
 impl RuntimeClient for ApiserverClient {
-    async fn list_kubelet_pods(&self, tenant: &TenantId) -> Result<Vec<KubeletPod>, RuntimeError> {
+    async fn list_kubelet_pods(&self, _: &TenantId) -> Result<Vec<KubeletPod>, RuntimeError> {
         let list: PodList = self.get_json("/api/v1/pods").await?;
         Ok(list
             .items
             .into_iter()
             .map(|p| KubeletPod {
-                tenant: pod_tenant_from_labels(&p, tenant),
+                tenant: p.metadata.tenant(),
                 node: p.spec.node_name.unwrap_or_default(),
                 pod_name: p.metadata.name.unwrap_or_default(),
                 status: pod_phase_to_status(p.status.as_ref().and_then(|s| s.phase.as_deref())),
@@ -367,10 +369,7 @@ impl RuntimeClient for ApiserverClient {
             .collect())
     }
 
-    async fn list_scheduler_nodes(
-        &self,
-        tenant: &TenantId,
-    ) -> Result<Vec<SchedulerNode>, RuntimeError> {
+    async fn list_scheduler_nodes(&self, _: &TenantId) -> Result<Vec<SchedulerNode>, RuntimeError> {
         let list: NodeList = self.get_json("/api/v1/nodes").await?;
         Ok(list
             .items
@@ -399,7 +398,7 @@ impl RuntimeClient for ApiserverClient {
                     .map(|t| t.iter().map(|t| t.key.clone()).collect())
                     .unwrap_or_default();
                 SchedulerNode {
-                    tenant: tenant.clone(),
+                    tenant: n.metadata.tenant(),
                     name: n.metadata.name.unwrap_or_default(),
                     ready,
                     allocatable_cpu_milli,
@@ -410,13 +409,11 @@ impl RuntimeClient for ApiserverClient {
             .collect())
     }
 
-    async fn list_net_endpoints(
-        &self,
-        tenant: &TenantId,
-    ) -> Result<Vec<NetEndpoint>, RuntimeError> {
+    async fn list_net_endpoints(&self, _: &TenantId) -> Result<Vec<NetEndpoint>, RuntimeError> {
         let list: EndpointsList = self.get_json("/api/v1/endpoints").await?;
         let mut out = Vec::new();
         for e in list.items {
+            let tenant = e.metadata.tenant();
             let namespace = e.metadata.namespace.unwrap_or_default();
             for subset in e.subsets.unwrap_or_default() {
                 let ready_addrs = subset.addresses.unwrap_or_default();
@@ -445,7 +442,7 @@ impl RuntimeClient for ApiserverClient {
 
     async fn list_keda_scaled_objects(
         &self,
-        tenant: &TenantId,
+        _: &TenantId,
     ) -> Result<Vec<KedaScaledObject>, RuntimeError> {
         let list: ScaledObjectList = self
             .get_json("/apis/keda.sh/v1alpha1/scaledobjects")
@@ -467,7 +464,7 @@ impl RuntimeClient for ApiserverClient {
                     .and_then(|a| a.get("autoscaling.keda.sh/paused-replicas"))
                     .is_some();
                 KedaScaledObject {
-                    tenant: tenant.clone(),
+                    tenant: so.metadata.tenant(),
                     name: so.metadata.name.unwrap_or_default(),
                     target_ref: so
                         .spec
@@ -509,15 +506,6 @@ fn pod_phase_to_status(phase: Option<&str>) -> &'static str {
         Some("Pending") | None => "Pending",
         Some(_) => "Unknown",
     }
-}
-
-fn pod_tenant_from_labels(pod: &Pod, fallback: &TenantId) -> TenantId {
-    pod.metadata
-        .labels
-        .as_ref()
-        .and_then(|l| l.get("cave.io/tenant"))
-        .and_then(|t| TenantId::new(t).ok())
-        .unwrap_or_else(|| fallback.clone())
 }
 
 /// Quick-and-dirty cpu parser — handles "500m" / "1" / "2.5". Anything
@@ -642,6 +630,17 @@ struct ObjectMeta {
     #[serde(default)]
     annotations: Option<std::collections::HashMap<String, String>>,
 }
+
+impl ObjectMeta {
+    /// The tenant that the label `cave.io/tenant` names. An object without one
+    /// belongs to the platform.
+    fn tenant(&self) -> TenantId {
+        let label = self.labels.as_ref().and_then(|l| l.get("cave.io/tenant"));
+        label
+            .and_then(|tenant| TenantId::new(tenant).ok())
+            .unwrap_or_else(TenantId::system)
+    }
+}
 #[derive(Debug, Deserialize, Default)]
 struct PodSpec {
     #[serde(rename = "nodeName", default)]
@@ -764,6 +763,38 @@ struct ScaledObjectStatus {
 /// repeat the trait-object boilerplate.
 pub type SharedRuntime = Arc<dyn RuntimeClient>;
 
+/// In place of a client that could not be made: it answers nothing.
+#[derive(Debug)]
+struct NoClient(String);
+
+impl NoClient {
+    fn why<T>(&self) -> Result<T, RuntimeError> {
+        Err(RuntimeError::NoClient(self.0.clone()))
+    }
+}
+
+#[async_trait]
+impl RuntimeClient for NoClient {
+    async fn list_kubelet_pods(&self, _: &TenantId) -> Result<Vec<KubeletPod>, RuntimeError> {
+        self.why()
+    }
+    async fn list_scheduler_nodes(&self, _: &TenantId) -> Result<Vec<SchedulerNode>, RuntimeError> {
+        self.why()
+    }
+    async fn list_net_endpoints(&self, _: &TenantId) -> Result<Vec<NetEndpoint>, RuntimeError> {
+        self.why()
+    }
+    async fn list_keda_scaled_objects(
+        &self,
+        _: &TenantId,
+    ) -> Result<Vec<KedaScaledObject>, RuntimeError> {
+        self.why()
+    }
+    async fn list_vault_secrets(&self, _: &TenantId) -> Result<Vec<VaultSecretMeta>, RuntimeError> {
+        self.why()
+    }
+}
+
 /// Result of [`probe_data_dir_for_runtime`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum WireOutcome {
@@ -773,8 +804,8 @@ pub enum WireOutcome {
     /// Data dir or kubeconfig is absent: there is no cluster to ask, and the
     /// pages stay empty.
     NoDataDir,
-    /// Kubeconfig is present but malformed. The pages stay empty, and
-    /// operators should investigate.
+    /// There is a kubeconfig, and no client can be made from it. The pages
+    /// that would ask the apiserver say that it does not answer.
     KubeconfigBroken,
 }
 
@@ -806,8 +837,9 @@ pub fn probe_data_dir_for_runtime(
             tracing::warn!(
                 kubeconfig = %kc.display(),
                 error = %e,
-                "kubeconfig probe failed — the pages about the cluster stay empty",
+                "no client for the apiserver from this kubeconfig; the pages that ask it say so",
             );
+            state.set_runtime_client(Arc::new(NoClient(e.to_string())));
             WireOutcome::KubeconfigBroken
         }
     }
@@ -857,10 +889,106 @@ mod tests {
         assert_eq!(web.node, "n1");
         assert_eq!(web.status, "Running");
         assert_eq!(web.restart_count, 3); // 2 + 1
-        // Pod without label inherits caller's tenant (fallback path).
         let api = pods.iter().find(|p| p.pod_name == "api-0").unwrap();
         assert_eq!(api.status, "Pending");
-        assert_eq!(api.tenant.as_str(), "acme");
+        assert_eq!(api.tenant, TenantId::system());
+    }
+
+    /// The pages that ask the apiserver, for an administrator of a tenant and
+    /// for the one of the platform. An object without a tenant belongs to the
+    /// platform.
+    #[tokio::test]
+    async fn an_object_without_a_tenant_belongs_to_the_platform() {
+        use crate::admin::state::AdminState;
+        use axum::{body::Body, http::Request};
+        use cave_auth::jwt_middleware::JwtClaims;
+        use tower::ServiceExt;
+
+        let server = MockServer::start();
+        let own = r#""labels":{"cave.io/tenant":"acme"}"#;
+        let of = |path: &str, own_object: &str, other: &str| {
+            let body = format!(r#"{{"items":[{own_object},{other}]}}"#);
+            server.mock(|when, then| {
+                when.method(GET).path(path);
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(body);
+            });
+        };
+        let named = |name: &str, labels: &str, rest: &str| {
+            let labels = if labels.is_empty() {
+                String::new()
+            } else {
+                format!(",{labels}")
+            };
+            format!(r#"{{"metadata":{{"name":"{name}","namespace":"prod"{labels}}},{rest}}}"#)
+        };
+        let spec = r#""spec":{"nodeName":"n"},"status":{"phase":"Running"}"#;
+        of(
+            "/api/v1/pods",
+            &named("pod-of-acme", own, spec),
+            &named("pod-of-nobody", "", spec),
+        );
+        let ready = r#""status":{"conditions":[{"type":"Ready","status":"True"}]}"#;
+        of(
+            "/api/v1/nodes",
+            &named("node-of-acme", own, ready),
+            &named("node-of-nobody", "", ready),
+        );
+        let scaled = r#""spec":{"scaleTargetRef":{"name":"app"},"maxReplicaCount":5}"#;
+        of(
+            "/apis/keda.sh/v1alpha1/scaledobjects",
+            &named("scaled-of-acme", own, scaled),
+            &named("scaled-of-nobody", "", scaled),
+        );
+        let at = |ip: &str| format!(r#""subsets":[{{"addresses":[{{"ip":"{ip}"}}]}}]"#);
+        of(
+            "/api/v1/endpoints",
+            &named("svc-of-acme", own, &at("192.0.2.1")),
+            &named("svc-of-nobody", "", &at("192.0.2.2")),
+        );
+
+        let state = Arc::new(AdminState::default());
+        let client = ApiserverClient::test_against(server.base_url());
+        state.set_runtime_client(Arc::new(client));
+        let router = crate::admin::router(state.clone());
+        // The same pages for both, one after the other and back.
+        for (role, tenant, own, other) in [
+            ("tenant_admin", Some("acme"), "of-acme", "of-nobody"),
+            ("platform_admin", None, "of-nobody", "of-acme"),
+            ("tenant_admin", Some("acme"), "of-acme", "of-nobody"),
+        ] {
+            for path in [
+                "/admin/k8s-dashboard/pods",
+                // It asks for the nodes that the next page shows.
+                "/admin/k8s-dashboard/scheduler/queue",
+                "/admin/k8s-dashboard/nodes",
+                "/admin/keda",
+            ] {
+                let who: JwtClaims = serde_json::from_value(serde_json::json!({
+                    "sub": "somebody", "email": "", "roles": [role],
+                    "tenant_id": tenant, "exp": 4_102_444_800_u64,
+                }))
+                .unwrap();
+                let mut request = Request::get(path).body(Body::empty()).unwrap();
+                request.extensions_mut().insert(who);
+                let answer = router.clone().oneshot(request).await.unwrap();
+                assert_eq!(answer.status(), 200, "{role} {path}");
+                let html = axum::body::to_bytes(answer.into_body(), 1 << 24).await;
+                let html = String::from_utf8(html.unwrap().to_vec()).unwrap();
+                assert!(
+                    html.contains(own) || path.ends_with("queue"),
+                    "{role} {path}"
+                );
+                assert!(!html.contains(other), "{role} {path}");
+            }
+        }
+        // The addresses are shown on a page that leads elsewhere.
+        let acme = tenant();
+        state.materialise_net_endpoints(&acme).await.unwrap();
+        let endpoints = state.net_endpoints.read().unwrap();
+        let of_acme = endpoints.iter().filter(|e| e.tenant == acme);
+        assert_eq!(of_acme.map(|e| &e.ip).collect::<Vec<_>>(), ["192.0.2.1"]);
     }
 
     #[tokio::test]
@@ -1130,7 +1258,7 @@ mod tests {
         let _m = server.mock(|when, then| {
             when.method(GET).path("/api/v1/pods");
             then.status(200).body(
-                r#"{"items":[{"metadata":{"name":"acme-pod"},"spec":{"nodeName":"n1"},"status":{"phase":"Running"}}]}"#,
+                r#"{"items":[{"metadata":{"name":"acme-pod","labels":{"cave.io/tenant":"acme"}},"spec":{"nodeName":"n1"},"status":{"phase":"Running"}}]}"#,
             );
         });
         let state = AdminState::empty();

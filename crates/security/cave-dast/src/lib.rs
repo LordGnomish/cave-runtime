@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from zaproxy/zaproxy, Apache-2.0: Copyright The ZAP Development Team
 // Source: zaproxy/zaproxy@v2.14.0
 //! Dynamic application security testing — OWASP ZAP 2.14.0 parity port.
 //!

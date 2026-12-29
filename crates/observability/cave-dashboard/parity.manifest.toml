@@ -21,6 +21,7 @@
 #     duplicate crate created.
 
 [upstream]
+method = "ported"
 org     = "grafana"
 repo    = "grafana"
 version = "v11.5.0"

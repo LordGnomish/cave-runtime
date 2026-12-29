@@ -782,6 +782,7 @@ dependencies = [
  "jsonwebtoken",
  "k8s-openapi",
  "kube",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "proptest",
  "reqwest",
@@ -1271,12 +1272,15 @@ dependencies = [
  "cave-core",
  "chrono",
  "proptest",
+ "rcgen",
  "regex",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror 2.0.24",
  "tokio",
+ "tokio-rustls",
  "tower",
  "uuid",
  "yaml_serde",
@@ -2325,6 +2329,7 @@ name = "cave-runbook"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cave-auth",
  "cave-core",
  "chrono",
  "proptest",
@@ -2938,7 +2943,6 @@ name = "cavectl"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "axum",
  "base64 0.22.1",
  "cave-apiserver",

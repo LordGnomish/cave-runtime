@@ -9,6 +9,7 @@
 # Stubbed 2026-05-02.
 
 [upstream]
+method = "reimplemented"
 org     = "jaegertracing"
 repo    = "jaeger"
 version = "v2.17.0"

@@ -80,7 +80,6 @@ All 8 gates: **PASS**.
 | `apache/kafka:storage/.../tiered/RemoteLogManager` (KIP-405) | `tiered_storage/mod.rs` | semantic (skeleton with RSM trait) |
 | `apache/kafka:server-common/.../SchemaRegistry` (Confluent-compatible REST + Avro/JSON-Schema/Protobuf) | `schema_registry.rs` | semantic |
 | `apache/kafka:transaction-coordinator` (EOS idempotent producer + TC) | `transactions.rs` | semantic |
-| `apache/kafka:streams-api` (high-level DSL: KStream/KTable/joins/windows) | `streams_api.rs` | semantic |
 | `apache/kafka:incremental-cooperative-rebalance` (KIP-429) | `incremental_rebalance.rs` | semantic |
 | `apache/kafka:schema-evolution` (Avro/JSON-Schema/Protobuf compatibility modes) | `schema_evolution.rs` | semantic |
 | `apache/pulsar:pulsar-common:PulsarApi.proto` (binary protocol commands: CONNECT/SEND/MESSAGE/ACK/FLOW/SUBSCRIBE/PRODUCER/LOOKUP/…) | `pulsar_wire.rs` | wire-faithful (Pulsar binary frame + flexible version) |
@@ -95,10 +94,10 @@ The table is about the code of the crate. The server uses less of it: nothing
 listens for clients of Kafka or Pulsar, and registering a schema, asking for
 compatibility, making a connector and ACLs answer 501.
 
-Behavioral parity (selected wire-faithful tests): see
-`tests/upstream_port*.rs` (15 + 16 + 16 + 31 = 78 cases ported
-verbatim from Kafka 4.2.0 test suite) + `tests/connect_smt_extended.rs`
-(15 cases). 59/65 behavioral surfaces ported (90.77 %).
+Behavioral parity: `tests/upstream_port*.rs` and
+`tests/connect_smt_extended.rs` have tests of ours that go by Kafka 4.2.0.
+Those with a counterpart in its tests, 19 of them, are `[[upstream_test]]` in
+`parity.manifest.toml`: 16 follow it in full, three in part.
 
 ---
 
@@ -143,7 +142,7 @@ formalised as `[[scope_cuts]]` for streaming-ray-2:
 | `apache/pulsar:pulsar-broker/.../transactions/` | `pulsar-transactions` | Kafka EOS (idempotent producer + TC) is mapped; Pulsar's transaction-buffer + transaction-coordinator is a separate subsystem. | Pulsar TC subsystem |
 | `apache/pulsar:managed-ledger/` | `pulsar-managed-ledger` | BookKeeper-backed durable log. cave-streams uses its own `segment_log` (RocksDB + KRaft) for both protocols — managed-ledger deferred as a parity-only port (we already serve the Pulsar wire protocol). | parity-only managed-ledger port |
 | `apache/pulsar:pulsar-io/` | `pulsar-io-connectors` | Pulsar IO connector framework (parallel to Kafka Connect). `connect_worker/` covers Kafka Connect fully; Pulsar IO bridge deferred. | Pulsar IO bridge |
-| `apache/kafka:streams/processor-api` | `kafka-streams-processor-api` | Low-level Streams Processor API (state stores + punctuation). `streams_api.rs` covers the high-level DSL only. | low-level Processor API |
+| `apache/kafka:streams/processor-api` | `kafka-streams-processor-api` | Low-level Streams Processor API (state stores + punctuation). The high-level DSL (KStream / KTable) is not there. | low-level Processor API |
 | `apache/kafka:server/group-coordinator/share/` | `kafka-share-groups` | KIP-932 queue-style share groups (Kafka 4.x preview feature). | share-group coordinator |
 
 The honest formula post-scope-cut:

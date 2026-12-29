@@ -121,17 +121,23 @@ async fn send(
     path: &str,
     body: serde_json::Value,
 ) -> (StatusCode, serde_json::Value) {
-    use tower::util::ServiceExt;
-    let request = axum::http::Request::post(path)
-        .header("content-type", "application/json")
-        .body(axum::body::Body::from(body.to_string()))
-        .unwrap();
-    let answer = router(Arc::clone(state)).oneshot(request).await.unwrap();
-    let status = answer.status();
-    let body = axum::body::to_bytes(answer.into_body(), 1 << 20)
-        .await
-        .unwrap();
-    (status, serde_json::from_slice(&body).unwrap_or_default())
+    send_as(state, "alice", &["platform_admin"], path, body).await
+}
+
+/// What the server does: it reads the token and hands over who asks.
+async fn send_as(
+    state: &Arc<RunbookState>,
+    name: &str,
+    roles: &[&str],
+    path: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let claims: cave_auth::jwt_middleware::JwtClaims = serde_json::from_value(serde_json::json!({
+        "sub": name, "email": "", "roles": roles, "exp": 4_102_444_800_u64,
+    }))
+    .unwrap();
+    let router = router(Arc::clone(state)).layer(axum::Extension(claims));
+    cave_core::not_there::testing::send(&router, "POST", path, body).await
 }
 
 async fn keep(state: &Arc<RunbookState>, runbook: &Runbook) {
@@ -181,7 +187,7 @@ async fn after_an_approval_the_next_steps_run() {
                 .id
         };
         let path = format!("/api/runbook/approvals/{waiting}/approve");
-        let body = serde_json::json!({ "decided_by": "alice" });
+        let body = serde_json::json!({});
         assert_eq!(send(&state, &path, body).await.0, StatusCode::OK);
         let store = state.store.read().await;
         let execution = store.executions.values().next().unwrap();
@@ -252,7 +258,7 @@ async fn after_an_approval_the_steps_run_that_were_there_when_somebody_was_asked
         .next()
         .unwrap();
     let path = format!("/api/runbook/approvals/{asked}/approve");
-    let body = serde_json::json!({ "decided_by": "alice" });
+    let body = serde_json::json!({});
     assert_eq!(send(&state, &path, body).await.0, StatusCode::OK);
 
     let store = state.store.read().await;
@@ -275,7 +281,7 @@ async fn an_approval_that_comes_too_late_changes_nothing() {
         request.id
     };
     let path = format!("/api/runbook/approvals/{asked}/approve");
-    let body = serde_json::json!({ "decided_by": "alice" });
+    let body = serde_json::json!({});
     assert_eq!(send(&state, &path, body).await.0, StatusCode::CONFLICT);
     let store = state.store.read().await;
     assert_eq!(
@@ -327,10 +333,110 @@ async fn a_no_that_comes_after_the_end_changes_nothing() {
     let ended = state.store.read().await.executions[&run].completed_at;
 
     let path = format!("/api/runbook/approvals/{asked}/reject");
-    let body = serde_json::json!({ "decided_by": "alice" });
+    let body = serde_json::json!({});
     let (status, _) = send(&state, &path, body).await;
     let store = state.store.read().await;
     assert_eq!(store.executions[&run].status, ExecutionStatus::Cancelled);
     assert_eq!(store.executions[&run].completed_at, ended);
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+/// A run that waits for `approvers`, and the approval that it asks for.
+async fn waiting(approvers: &[&str]) -> (Arc<RunbookState>, String) {
+    let state = Arc::new(RunbookState::default());
+    let ask = StepType::ManualApproval {
+        message: "Go on?".into(),
+        approvers: approvers.iter().map(|a| a.to_string()).collect(),
+        timeout_seconds: 60,
+    };
+    let runbook = runbook(vec![ask, variable()]);
+    keep(&state, &runbook).await;
+    let body = serde_json::json!({ "runbook_id": runbook.id, "triggered_by": "bob" });
+    send(&state, "/api/runbook/executions", body).await;
+    let asked = *state
+        .store
+        .read()
+        .await
+        .approval_requests
+        .keys()
+        .next()
+        .unwrap();
+    (state, format!("/api/runbook/approvals/{asked}"))
+}
+
+#[tokio::test]
+async fn who_decides_is_who_is_signed_in_and_stands_on_the_list() {
+    for (word, ended) in [
+        ("approve", ExecutionStatus::Completed),
+        ("reject", ExecutionStatus::Failed),
+    ] {
+        let (state, asked) = waiting(&["alice"]).await;
+        let path = format!("{asked}/{word}");
+        let body = serde_json::json!({ "decided_by": "alice" });
+        let (status, _) = send_as(&state, "bob", &["platform_admin"], &path, body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{word}");
+        // Without anybody signed in.
+        let router = router(Arc::clone(&state));
+        let (status, _) =
+            cave_core::not_there::testing::send(&router, "POST", &path, body.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{word}");
+        {
+            let store = state.store.read().await;
+            let request = store.approval_requests.values().next().unwrap();
+            assert_eq!(request.status, ApprovalStatus::Pending, "{word}");
+        }
+
+        let other = serde_json::json!({ "decided_by": "carol", "reason": "because" });
+        let (status, answer) = send_as(&state, "alice", &[], &path, other).await;
+        assert_eq!(status, StatusCode::OK, "{word}: {answer}");
+        assert_eq!(answer["decided_by"], "alice", "{word}");
+        let store = state.store.read().await;
+        let request = store.approval_requests.values().next().unwrap();
+        let by = request
+            .approved_by
+            .as_ref()
+            .or(request.rejected_by.as_ref());
+        assert_eq!(by.unwrap(), "alice", "{word}");
+        assert_eq!(store.executions.values().next().unwrap().status, ended);
+    }
+}
+
+#[tokio::test]
+async fn a_list_can_name_a_role() {
+    let (state, asked) = waiting(&["role:platform-admin"]).await;
+    let path = format!("{asked}/approve");
+    let body = serde_json::json!({});
+    // A name that looks like it is none, and neither is another role.
+    for (name, roles) in [("platform-admin", &["developer"]), ("bob", &["auditor"])] {
+        let (status, _) = send_as(&state, name, roles, &path, body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{name}");
+    }
+    let (status, _) = send_as(&state, "bob", &["platform_admin"], &path, body).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// Otherwise nobody could ever approve them.
+#[test]
+fn the_built_in_runbooks_ask_somebody_who_can_be_there() {
+    for runbook in builtin_templates() {
+        for step in &runbook.steps {
+            if let StepType::ManualApproval { approvers, .. } = &step.step_type {
+                for approver in approvers {
+                    let role = approver.strip_prefix("role:").unwrap_or_default();
+                    let known = cave_auth::access::Role::named(role).is_some();
+                    assert!(known, "{}: {approver}", runbook.name);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn who_started_a_run_is_who_is_signed_in() {
+    let (state, _) = waiting(&["alice"]).await;
+    let store = state.store.read().await;
+    assert_eq!(
+        store.executions.values().next().unwrap().triggered_by,
+        "alice"
+    );
 }

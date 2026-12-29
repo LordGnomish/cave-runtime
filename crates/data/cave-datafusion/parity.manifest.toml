@@ -21,6 +21,7 @@
 #     see [[scope_cuts]].
 
 [upstream]
+method = "ported"
 org      = "apache"
 repo     = "datafusion"
 version  = "53.1.0"

@@ -21,6 +21,7 @@
 # and manifest-* oriented.
 
 [upstream]
+method = "ported"
 # Primary upstream — kube-bench CIS engine.
 org           = "aquasecurity"
 repo          = "kube-bench"

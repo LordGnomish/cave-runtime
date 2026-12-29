@@ -32,7 +32,7 @@ fn takes_a_manifest(command: &Command) -> bool {
 }
 
 /// A command line for every verb below `command`, with the arguments it needs.
-fn command_lines(command: &Command, path: &[String], lines: &mut Vec<Vec<String>>) {
+pub(super) fn command_lines(command: &Command, path: &[String], lines: &mut Vec<Vec<String>>) {
     for sub in command.get_subcommands() {
         let path = [path, &[sub.get_name().to_owned()]].concat();
         command_lines(sub, &path, lines);

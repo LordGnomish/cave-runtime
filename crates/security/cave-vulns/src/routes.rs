@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from DefectDojo/django-DefectDojo, BSD-3-Clause: Copyright (c) 2015, DefectDojo Maintainers, All rights reserved
 //! HTTP routes for cave-vulns — DefectDojo API v2 parity.
 //!
 //! Source: DefectDojo/django-DefectDojo@6eab8738 dojo/api_v2/views.py

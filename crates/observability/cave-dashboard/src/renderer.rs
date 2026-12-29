@@ -559,15 +559,15 @@ fn render_logs_panel(panel: &Panel) -> String {
 }
 
 fn render_traces_panel(panel: &Panel) -> String {
-    format!(r#"<div class="panel-body">🔍 Trace viewer — connect a Jaeger/Tempo datasource</div>"#)
+    format!(r#"<div class="panel-body">Trace viewer — connect a Jaeger/Tempo datasource</div>"#)
 }
 
 fn render_pie_chart_panel(panel: &Panel) -> String {
-    format!(r#"<div class="panel-body">🥧 Pie chart — awaiting data</div>"#)
+    format!(r#"<div class="panel-body">Pie chart — awaiting data</div>"#)
 }
 
 fn render_heatmap_panel(panel: &Panel) -> String {
-    format!(r#"<div class="panel-body">🗺 Heatmap — awaiting data</div>"#)
+    format!(r#"<div class="panel-body">Heatmap — awaiting data</div>"#)
 }
 
 fn render_alert_list_panel(panel: &Panel) -> String {
@@ -610,26 +610,27 @@ fn render_generic_panel(panel: &Panel) -> String {
     )
 }
 
+/// A sign of one colour for the kind of a panel. No emoji: docs/oss-launch-metadata.md.
 fn panel_type_icon(pt: PanelType) -> &'static str {
     match pt {
-        PanelType::Graph => "📈",
-        PanelType::Stat => "🔢",
-        PanelType::Gauge => "🌡",
-        PanelType::Table => "📋",
-        PanelType::BarGauge => "📊",
-        PanelType::PieChart => "🥧",
-        PanelType::Heatmap => "🗺",
-        PanelType::Logs => "📜",
-        PanelType::Traces => "🔍",
-        PanelType::Text => "📝",
-        PanelType::AlertList => "🚨",
-        PanelType::DashboardList => "🗂",
+        PanelType::Graph => "◢",
+        PanelType::Stat => "#",
+        PanelType::Gauge => "◔",
+        PanelType::Table => "▦",
+        PanelType::BarGauge => "▥",
+        PanelType::PieChart => "◕",
+        PanelType::Heatmap => "▩",
+        PanelType::Logs => "≡",
+        PanelType::Traces => "≣",
+        PanelType::Text => "¶",
+        PanelType::AlertList => "!",
+        PanelType::DashboardList => "▤",
         PanelType::Row => "─",
-        PanelType::Histogram => "📊",
-        PanelType::StateTimeline => "⏳",
-        PanelType::StatusHistory => "📅",
-        PanelType::Candlestick => "🕯",
-        PanelType::Flamegraph => "🔥",
+        PanelType::Histogram => "▥",
+        PanelType::StateTimeline => "▬",
+        PanelType::StatusHistory => "▦",
+        PanelType::Candlestick => "┿",
+        PanelType::Flamegraph => "▲",
         _ => "▪",
     }
 }
@@ -692,11 +693,24 @@ mod tests {
             PanelType::Gauge,
             PanelType::Table,
             PanelType::BarGauge,
+            PanelType::PieChart,
+            PanelType::Heatmap,
             PanelType::Logs,
+            PanelType::Traces,
             PanelType::Text,
             PanelType::AlertList,
+            PanelType::DashboardList,
+            PanelType::Row,
+            PanelType::Histogram,
+            PanelType::StateTimeline,
+            PanelType::StatusHistory,
+            PanelType::Candlestick,
+            PanelType::Flamegraph,
         ] {
-            let _ = panel_type_icon(pt);
+            let icon = panel_type_icon(pt);
+            assert_eq!(icon.chars().count(), 1, "{pt}");
+            // Emoji begin at U+2600 or have a plane of their own.
+            assert!(icon < "\u{2600}", "{pt}: {icon}");
         }
     }
 }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from kata-containers/kata-containers, Apache-2.0: Copyright (c) Intel Corporation; Copyright (c) HyperHQ Inc.
 // NOTICE: command surface adapted from kata-containers/kata-containers
 // src/runtime/cmd/kata-runtime/* + src/runtime/virtcontainers/* (Apache-2.0).
 //! kata-runtime — OCI runtime that boots a lightweight VM per pod.

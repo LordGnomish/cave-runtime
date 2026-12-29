@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from falcosecurity/plugins, Apache-2.0: Copyright (C) The Falco Authors
 //
 //! k8s_audit Falco plugin — ingest k8s audit events and project into
 //! `FalcoEvent` form so engine rules with `source: k8s_audit` can fire.

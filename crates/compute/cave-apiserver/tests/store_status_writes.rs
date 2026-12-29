@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const NS: &str = "default";
 
@@ -301,8 +302,13 @@ async fn a_scale_that_names_another_version_is_refused() {
     assert_eq!(stored["spec"]["replicas"], 3);
 }
 
+/// How long a scale takes at most while somebody else writes without a pause. It
+/// is a fraction of a second if the lock of the store gives whoever waits a turn.
+const LONGEST: Duration = Duration::from_secs(5);
+
 /// Without a version the count goes over whatever is there: another writer in
-/// between is no reason to refuse it, and what that one wrote stays.
+/// between is no reason to refuse it or to let it wait, and what that one wrote
+/// stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_scale_without_a_version_is_never_refused_and_undoes_nothing() {
     let store = Arc::new(ResourceStore::new());
@@ -329,9 +335,12 @@ async fn a_scale_without_a_version_is_never_refused_and_undoes_nothing() {
         counted
     });
     for replicas in 1..=100 {
+        let sent = Instant::now();
         let (code, answer) = put(&url, &scale(&json!("0"), replicas)).await;
+        let took = sent.elapsed();
         assert_eq!(code, 200, "{answer}");
         assert_eq!(answer["spec"]["replicas"], replicas);
+        assert!(took < LONGEST, "scale {replicas} took {took:?}");
     }
     drop(requests);
     let counted: u64 = counter.await.unwrap();

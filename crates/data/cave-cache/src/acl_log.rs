@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from valkey-io/valkey, BSD-3-Clause: Copyright (c) 2024-present, Valkey contributors; Copyright (c) 2006-2020, Redis Ltd.
 //! ACL log — persistent audit trail of authentication and authorization
 //! violations.
 //!
 //! Ports the in-memory `ACL LOG` ring buffer behind `src/acl.c` (`ACLLogEntry`
-//! / `ACLLog*` helpers) and the persistence sidecar added in Redis 8.0 /
-//! Valkey 8.0 — earlier versions of the cave-cache ACL surface kept this
-//! ring purely in-memory; this module gives operators an on-disk JSONL
-//! tail that survives restart, with `ACL LOG RESET` truncating both the
-//! buffer and the backing file.
+//! / `ACLLog*` helpers) of Valkey, which keeps it in memory only. The file is
+//! ours: this module gives operators an on-disk JSONL tail that survives
+//! restart, with `ACL LOG RESET` truncating both the buffer and the backing
+//! file.
 
 use crate::acl::AclUser;
 use std::fs::{File, OpenOptions};

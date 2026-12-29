@@ -621,7 +621,16 @@ fn udp_ports(attachment: &Attachment) -> impl Iterator<Item = &super::types::Por
 /// Whatever goes on of a pod that is gone does not concern the next one with
 /// its address.
 pub(crate) fn forget_flows_of(tools: &Tools, ips: &[IpAddr]) {
-    for ip in ips {
+    // To forget the flows of one address means to go through all there are.
+    const FEW: usize = 4;
+    let some = (ips.len() > FEW).then(|| {
+        let families = [true, false].map(|v4| ips.iter().find(|ip| ip.is_ipv4() == v4));
+        let families: Vec<_> = families.into_iter().flatten().collect();
+        tools.addresses_with_flows(families.into_iter().map(|ip| conntrack_family(*ip)))
+    });
+    let some = some.flatten();
+    let has_none = |ip: &IpAddr| some.as_ref().is_some_and(|some| !some.contains(ip));
+    for ip in ips.iter().filter(|ip| !has_none(ip)) {
         let (family, ip) = (conntrack_family(*ip), ip.to_string());
         for side in ["--orig-src", "--reply-src"] {
             tools.forget_flows(&["-f", family, side, &ip]);

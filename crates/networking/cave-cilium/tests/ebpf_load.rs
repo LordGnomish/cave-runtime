@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from cilium/cilium, Apache-2.0: Copyright Authors of Cilium
+// Ported in part from cilium/ebpf, MIT: Copyright (c) 2017 Nathan Sweet; Copyright (c) 2018, 2019 Cloudflare; Copyright (c) 2019 Authors of Cilium
 //! Headline acceptance test for the eBPF object loader (RED→GREEN).
 //!
 //! Ports cilium's load path: a relocatable BPF ELF (`bpf_xdp.o`-style) is

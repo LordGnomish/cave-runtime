@@ -1,6 +1,6 @@
 [package]
 name = "cave-rdbms"
-description = "PostgreSQL-wire-protocol compatible SQL database — pure Rust, Apache-2.0"
+description = "PostgreSQL-wire-protocol compatible SQL database — pure Rust"
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true

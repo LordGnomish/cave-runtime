@@ -39,6 +39,7 @@
 #   - Trivy plugin system
 
 [upstream]
+method = "ported"
 org        = "aquasecurity"
 repo       = "trivy"
 version    = "v0.70.0"

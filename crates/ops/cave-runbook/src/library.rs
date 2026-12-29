@@ -191,7 +191,7 @@ pub fn deployment_rollback_template() -> Runbook {
                 name: "Approval required".to_string(),
                 step_type: StepType::ManualApproval {
                     message: "Approve rollback of {{deployment}} in {{namespace}}?".to_string(),
-                    approvers: vec!["platform-team".to_string()],
+                    approvers: vec!["role:platform-admin".to_string()],
                     timeout_seconds: 3600,
                 },
                 description: "Human approval before rollback".to_string(),
@@ -431,7 +431,7 @@ pub fn incident_response_template() -> Runbook {
                     message:
                         "Review diagnostics and approve mitigation for incident {{incident_id}}"
                             .to_string(),
-                    approvers: vec!["incident-commander".to_string()],
+                    approvers: vec!["role:platform-admin".to_string()],
                     timeout_seconds: 3600,
                 },
                 description: "Human approval for mitigation".to_string(),
@@ -506,10 +506,10 @@ pub fn database_failover_template() -> Runbook {
                 step_type: StepType::ManualApproval {
                     message: "CRITICAL: Approve failover of {{db_name}} to {{target_replica}}?"
                         .to_string(),
-                    approvers: vec!["dba-team".to_string(), "platform-lead".to_string()],
+                    approvers: vec!["role:platform-admin".to_string()],
                     timeout_seconds: 1800,
                 },
-                description: "Requires DBA and platform lead approval".to_string(),
+                description: "An administrator of the platform approves the failover".to_string(),
                 condition: None,
                 depends_on: vec!["pre-check".to_string()],
                 timeout_seconds: 1800,

@@ -8,6 +8,7 @@
 # environment-scoped enable/disable, metrics ingest, SDK register.
 
 [upstream]
+method = "reimplemented"
 org         = "Unleash"
 repo        = "unleash"
 version     = "v5.0.0"
@@ -62,16 +63,9 @@ upstream = "src/lib/db/feature-toggle-store.ts"
 local    = "src/store.rs"
 
 [[files]]
-upstream = "src/lib/db/db-pool.ts"
-local    = "src/pool.rs"
-
-[[files]]
 upstream = "src/lib/openapi/index.ts"
 local    = "src/routes.rs"
 
-[[files]]
-upstream = "src/lib/routes/client-api/index.ts"
-local    = "src/unleash.rs"
 
 # ── Function mappings ────────────────────────────────────────────────────────
 
@@ -106,66 +100,6 @@ local_name    = "select_variant"
 file          = "src/engine.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
-
-[[tests]]
-upstream_test = "default-strategy-enabled"
-local_test    = "default_strategy_enabled"
-
-[[tests]]
-upstream_test = "user-with-id-strategy"
-local_test    = "user_with_id_match_and_miss"
-
-[[tests]]
-upstream_test = "flexible-rollout-100"
-local_test    = "flexible_rollout_100"
-
-[[tests]]
-upstream_test = "flexible-rollout-0"
-local_test    = "flexible_rollout_0"
-
-[[tests]]
-upstream_test = "gradual-rollout-user-id"
-local_test    = "gradual_rollout_user_id_deterministic"
-
-[[tests]]
-upstream_test = "constraint-in-pass-fail"
-local_test    = "constraint_in_pass_and_fail"
-
-[[tests]]
-upstream_test = "constraint-not-in"
-local_test    = "constraint_inverted_not_in"
-
-[[tests]]
-upstream_test = "constraint-str-starts-with"
-local_test    = "constraint_str_starts_with"
-
-[[tests]]
-upstream_test = "constraint-num-gte"
-local_test    = "constraint_num_gte"
-
-[[tests]]
-upstream_test = "constraint-semver-gt"
-local_test    = "constraint_semver_gt"
-
-[[tests]]
-upstream_test = "kill-switch"
-local_test    = "kill_switch_when_disabled"
-
-[[tests]]
-upstream_test = "variant-selection-deterministic"
-local_test    = "variant_selection_deterministic"
-
-[[tests]]
-upstream_test = "murmur3-deterministic"
-local_test    = "murmur3_deterministic"
-
-[[tests]]
-upstream_test = "segment-constraint"
-local_test    = "segment_constraint"
-
-[[tests]]
-upstream_test = "environment-disabled"
-local_test    = "environment_disabled"
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
 
@@ -341,7 +275,7 @@ notes    = "features/environments/strategies/variants/segments/tags + tokens/met
 
 [[mapped]]
 upstream = "src/lib/routes/client-api/feature-toggle.ts (Unleash v2 wire)"
-local    = "src/unleash.rs UnleashFeaturesResponse/UnleashToggle/UnleashStrategy"
+local    = "src/routes.rs client_features"
 notes    = "Unleash v2 wire envelope serde for client/admin response compatibility"
 
 [[mapped]]

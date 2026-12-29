@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 CAVE Runtime contributors
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: keycloak/keycloak@v22.0.0 services/src/main/java/org/keycloak/services/resources/admin/AuthenticationManagementResource.java
 //         (`@Path("flows")` sub-resource — `getFlows`, `createFlow`,
 //         `getFlow`, `updateFlow`, `deleteFlow`).

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from DependencyTrack/dependency-track, Apache-2.0: Copyright (c) OWASP Foundation. All Rights Reserved.
 // Source: DependencyTrack/dependency-track@128fd0fa01bed9fcb57abffa3b30047c45941415
 //   src/main/java/org/dependencytrack/parser/nvd/NvdParser.java
 //   src/main/java/org/dependencytrack/parser/nvd/api20/ModelConverter.java

@@ -603,6 +603,44 @@ async fn conntrack_that_fails_keeps_no_pod(node: &Node) {
     assert!(begin.elapsed() < Duration::from_secs(4));
 }
 
+/// Each time `conntrack` is asked to forget flows it goes through all of them,
+/// and policies wait meanwhile. So it is asked only for pods that have some.
+async fn many_pods_that_go_elsewhere_do_not_hold_up_policies(node: &Node) {
+    if !node::installed("conntrack") {
+        node::leave_out("trouble::many_pods_that_go_elsewhere_do_not_hold_up_policies: left out: the program conntrack is not installed");
+        return;
+    }
+    let dir = stand_in(
+        node,
+        "conntrack",
+        "[ \"$1\" = -D ] && echo x >> $dir/count\nexec $real \"$@\"",
+    );
+    let net = node.open(&[]).await;
+    let (b, _) = start(node, &net, &pod("b")).await;
+    let state = |pods: Vec<serde_json::Value>| {
+        serde_json::from_value(json!({"namespaces": [], "pods": pods, "policies": [{
+            "metadata": {"namespace": "other", "name": "none"}, "spec": {"podSelector": {}}}]}))
+        .unwrap()
+    };
+    let elsewhere = |n: usize| format!("10.99.0.{n}");
+    let pods = (1..=50)
+        .map(|n| json!({"namespace": "default", "name": n.to_string(), "ips": [elsewhere(n)]}));
+    net.apply_policies(state(pods.collect())).await.unwrap();
+    let client = in_ns(&b, || node::udp_client(Family::V4));
+    let with_flow: std::net::IpAddr = elsewhere(7).parse().unwrap();
+    client.send_to(b"?", (with_flow, 53)).unwrap();
+    assert_eq!(flows_with(with_flow), 1);
+
+    net.apply_policies(state(Vec::new())).await.unwrap();
+    assert_eq!(flows_with(with_flow), 0);
+    let count = std::fs::read_to_string(dir.join("count")).unwrap();
+    assert!(
+        count.lines().count() <= 2,
+        "{} times",
+        count.lines().count()
+    );
+}
+
 async fn a_missing_conntrack_is_named(node: &Node) {
     // An empty place where the program is, on this node only.
     let path = std::env::var("PATH").unwrap();
@@ -771,6 +809,7 @@ node_tests! { once:
     a_datagram_port_that_moves_takes_its_clients_along,
     flows_of_a_pod_that_goes_are_forgotten,
     conntrack_that_fails_keeps_no_pod,
+    many_pods_that_go_elsewhere_do_not_hold_up_policies,
     a_missing_conntrack_is_named,
     a_start_leaves_no_flows_of_pods_that_are_gone,
     a_firewall_that_rejects_at_the_end_is_named,

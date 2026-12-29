@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from falcosecurity/falco, Apache-2.0: Copyright (C) The Falco Authors
 //
 //! YAML rule-pack loader. A Falco rule file may contain three top-level
 //! lists interleaved: `rule:`, `macro:`, `list:`. We accept the standard

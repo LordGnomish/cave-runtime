@@ -1,5 +1,10 @@
 # 10 — Data Platform: PostgreSQL
 
+> **This is the plan of a platform and not what `cave-runtime` does today.**
+> Commands, components and automatic repairs in it are goals, unless a section
+> says that it was tried. [What runs today](../../README.md#what-runs-today)
+> has the parts that the program starts.
+
 ## 10.1 Overview
 
 PostgreSQL is the primary relational database for the CAVE platform. It provides the foundational data layer for tenant applications requiring structured, transactional data storage with strict consistency guarantees.

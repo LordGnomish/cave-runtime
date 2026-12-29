@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from sonatype/nexus-public, EPL-1.0: Copyright (c) 2008-present Sonatype, Inc.
 // Source: sonatype/nexus-public@HEAD components/nexus-repository/.../Repository.java + Component.java + Asset.java
 //! Sonatype Nexus 3 domain model.
 //!

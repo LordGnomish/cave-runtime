@@ -7,6 +7,7 @@
 # and template/cookbook expansion.
 
 [upstream]
+method = "reimplemented"
 org        = "hashicorp"
 repo       = "terraform"
 version    = "v1.12.1"
@@ -351,22 +352,6 @@ local_name    = "builtin_templates"
 file          = "src/templates.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
-
-[[tests]]
-upstream_test = "TestApprovalApprove"
-local_test    = "test_approve_flow"
-
-[[tests]]
-upstream_test = "TestMockFailingProvider"
-local_test    = "test_mock_failing_provider"
-
-[[tests]]
-upstream_test = "TestMockProviderProvisionsVM"
-local_test    = "test_mock_provider_provisions_vm"
-
-[[tests]]
-upstream_test = "TestApprovalReject"
-local_test    = "test_reject_flow"
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
 

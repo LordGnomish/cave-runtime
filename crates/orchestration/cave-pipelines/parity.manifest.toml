@@ -7,6 +7,7 @@
 # Tekton catalog, GitHub commit-status reporter, Jenkinsfile importer.
 
 [upstream]
+method = "ported"
 org     = "tektoncd"
 repo    = "pipeline"
 version = "v0.55.0"
@@ -284,110 +285,6 @@ local_name    = "step_result_argument"
 file          = "src/entrypoint.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
-
-[[tests]]
-upstream_test = "TestBindEmptyDir"
-local_test    = "test_bind_empty_dir_creates_directory"
-
-[[tests]]
-upstream_test = "TestBindMultipleWorkspaces"
-local_test    = "test_bind_multiple_workspaces"
-
-[[tests]]
-upstream_test = "TestStepEnvVarInjection"
-local_test    = "test_step_env_var_injection"
-
-[[tests]]
-upstream_test = "TestStepFailureNonzeroExit"
-local_test    = "test_step_failure_nonzero_exit"
-
-[[tests]]
-upstream_test = "TestStepStderrCaptured"
-local_test    = "test_step_stderr_captured"
-
-[[tests]]
-upstream_test = "TestStepSuccessExitZero"
-local_test    = "test_step_success_exit_zero"
-
-[[tests]]
-upstream_test = "TestStepWithScriptAndParam"
-local_test    = "test_step_with_script_and_param"
-
-[[tests]]
-upstream_test = "TestAlwaysMatchesEveryStatus"
-local_test    = "test_always_matches_every_status"
-
-[[tests]]
-upstream_test = "TestAPIBaseDefaultsToGitHubCom"
-local_test    = "test_api_base_defaults_to_github_com"
-
-[[tests]]
-upstream_test = "TestAPIBaseEnterpriseOverride"
-local_test    = "test_api_base_enterprise_override"
-
-[[tests]]
-upstream_test = "TestBuildArgIncludedInDockerArgs"
-local_test    = "test_build_arg_included_in_docker_args"
-
-[[tests]]
-upstream_test = "TestBuildConfigInterpolation"
-local_test    = "test_build_config_interpolation"
-
-[[tests]]
-upstream_test = "TestBuildpacksArgs"
-local_test    = "test_buildpacks_args"
-
-[[tests]]
-upstream_test = "TestCommitStateFailure"
-local_test    = "test_commit_state_failure_statuses"
-
-[[tests]]
-upstream_test = "TestCommitStatePending"
-local_test    = "test_commit_state_pending_statuses"
-
-[[tests]]
-upstream_test = "TestCommitStateSuccess"
-local_test    = "test_commit_state_success_statuses"
-
-[[tests]]
-upstream_test = "TestCommitStatusPayload"
-local_test    = "test_commit_status_payload_serializes"
-
-[[tests]]
-upstream_test = "TestDockerfileCLIArgs"
-local_test    = "test_dockerfile_cli_args_contain_required_flags"
-
-[[tests]]
-upstream_test = "TestGetMissingWorkspaceErr"
-local_test    = "test_get_missing_workspace_returns_error"
-
-[[tests]]
-upstream_test = "TestHostpathBinding"
-local_test    = "test_hostpath_binding_resolves_as_given"
-
-[[tests]]
-upstream_test = "TestKanikoArgsContainDestination"
-local_test    = "test_kaniko_args_contain_destination"
-
-[[tests]]
-upstream_test = "TestManagerStartsEmpty"
-local_test    = "test_manager_starts_empty"
-
-[[tests]]
-upstream_test = "TestOnCompleteMatchesTerminal"
-local_test    = "test_on_complete_matches_terminal_states"
-
-[[tests]]
-upstream_test = "TestOnFailureMatchesFailedAndCancelled"
-local_test    = "test_on_failure_matches_failed_and_cancelled"
-
-[[tests]]
-upstream_test = "TestOnSuccessMatchesOnlySucceeded"
-local_test    = "test_on_success_matches_only_succeeded"
-
-[[tests]]
-upstream_test = "TestRuleSkippedWhenFilterMismatch"
-local_test    = "test_rule_skipped_when_filter_does_not_match"
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
 

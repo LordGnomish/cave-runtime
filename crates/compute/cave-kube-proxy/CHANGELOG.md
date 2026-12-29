@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- A new connection to a service is not lost any more when it begins at the very
+  moment in which the endpoints change. Now and then the kernel led such a
+  connection nowhere, and it timed out.
 - `cave_kube_proxy::service_rules`: the addresses of services on a node, with
   nftables. `run(client, config, stop)` watches services, EndpointSlices and
   the node, and keeps one table up to date; `clean_up` removes it. See

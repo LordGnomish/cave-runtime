@@ -78,7 +78,8 @@ selection rule in postgres `nodeModifyTable.c`.
 
 `cargo test -p cave-rdbms --lib --tests` exercises:
 
-- 49 upstream-named test mappings (lexer/parser/planner/executor/protocol/error)
+- the tests of lexer, parser, planner, executor, protocol and errors; they are
+  ours, and PostgreSQL has no tests with their names
 - 9 close-out self-audit assertions (`tests/parity_self_audit.rs`)
 
 ## Next sweep (out of this close-out)

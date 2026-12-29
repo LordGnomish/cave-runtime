@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from argoproj/argo-workflows, Apache-2.0: Copyright the authors of argoproj/argo-workflows
 //! Behavioral integration tests for `cave-workflows`, the pure-function
 //! reducer port of the Argo Workflows controller scheduling core
 //! (`argoproj/argo-workflows` @ `v4.0.5`).

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from etcd-io/etcd, Apache-2.0: Copyright The etcd Authors
 //! Line-by-line ports of upstream etcd tests, cross-referenced from
 //! `parity.manifest.toml`'s `[[upstream_test]]` block.
 //!

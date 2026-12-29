@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 //! Bridge between `runtime_client::auth::AuthClient` and `AdminState`.
 //!
 //! Existing `/admin/auth/*` handlers read from `AdminState.auth_sessions`

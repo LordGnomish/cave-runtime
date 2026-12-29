@@ -7,6 +7,17 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **280 commands are gone, and 258 are left.** The server has no route for what
+  they asked, so each of them ended with 404. Among them are all commands of
+  `vault`, `lakehouse`, `flux`, `spark`, `jupyter`, `mlflow`, `identity`,
+  `permission` and `workflows`, and those of `auth` but for `sessions` and
+  `users`. `cavectl --help` has what is left. A script that calls one of them
+  gets a usage error now, exit code 2.
+- `flags list` and `delete`, `incidents ack`, `slo list` and `budget`, `backup
+  list`, `ai-obs costs` and `models`, `mesh policies` and `kamaji tcp-list` ask
+  for the routes that the server has.
+- The library has what the program uses: `client`, `exit_code` (it was in
+  `watch`) and `kube`. What nothing called is gone.
 - `cavectl` offers `X25519MLKEM768` first for the key exchange of TLS.
 - `cavectl user list|add|passwd|roles|disable|enable|sign-out|remove` is for the
   people who can sign in to the server. `passwd NAME --own` changes one's own

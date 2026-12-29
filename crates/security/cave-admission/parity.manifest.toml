@@ -4,6 +4,7 @@
 # plus the Kyverno-style high-level policy engine (validate/mutate/generate/verify-images).
 
 [upstream]
+method = "reimplemented"
 org        = "kubernetes"
 repo       = "kubernetes"
 version    = "v1.36.0"

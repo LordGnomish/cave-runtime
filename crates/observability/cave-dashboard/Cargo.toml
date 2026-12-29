@@ -22,7 +22,10 @@ regex       = { workspace = true }
 cave-auth   = { path = "../../security/cave-auth" }
 
 [dev-dependencies]
-cave-core = { path = "../../core/cave-core", features = ["http-testing"] }
+cave-core = { path = "../../core/cave-core", features = ["http-testing", "tls"] }
 proptest = "1"
 tokio = { workspace = true, features = ["full"] }
 tower = { workspace = true, features = ["util"] }
+rcgen = { version = "0.13", features = ["pem"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false }

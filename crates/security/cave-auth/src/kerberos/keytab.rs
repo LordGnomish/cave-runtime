@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: keycloak/keycloak@v22.0.0 federation/kerberos/.../ + MIT krb5 src/lib/krb5/keytab/kt_file.c
 
 //! krb5 keytab file (v0x0502) parser. Format documented in MIT

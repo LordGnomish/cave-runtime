@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from knative/eventing, Apache-2.0: Copyright The Knative Authors
 //! Broker controller — reconciler state machine for the Knative Broker CRD.
 //!
 //! upstream: knative/eventing — pkg/reconciler/broker

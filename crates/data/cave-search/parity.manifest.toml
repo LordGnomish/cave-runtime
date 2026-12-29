@@ -3,7 +3,7 @@
 #   https://github.com/manticoresoftware/manticoresearch
 #
 # Manticore Search is a sovereign full-text + analytics search server
-# (fork of legacy Sphinx, GPL-2) competitive with Elasticsearch/OpenSearch
+# (fork of legacy Sphinx, GPL-3.0-or-later) competitive with Elasticsearch/OpenSearch
 # but without the JVM. cave-search reimplements its core query surface in Rust.
 #
 # 2026-05-29 honest close — implemented 7 feature groups (text analyzer,
@@ -14,12 +14,13 @@
 # HTTP route wiring → cave-portal-api, percolate → out-of-launch-scope.
 
 [upstream]
+method = "reimplemented"
 org        = "manticoresoftware"
 repo       = "manticoresearch"
 version    = "25.8.2"
 source_sha = "295d1358c98d01442fd969541899f87f19e1158a"
 name       = "Manticore Search"
-license    = "GPL-2.0"
+license    = "GPL-3.0-or-later"
 language   = "C++"
 url        = "https://github.com/manticoresoftware/manticoresearch"
 

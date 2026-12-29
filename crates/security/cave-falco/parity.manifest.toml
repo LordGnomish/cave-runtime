@@ -3,6 +3,7 @@
 # Companion to ADR-RUNTIME-SANDBOX-NO-FFI-001 (kernel-out-of-process policy).
 
 [upstream]
+method = "ported"
 org        = "falcosecurity"
 repo       = "falco"
 version    = "0.43.1"

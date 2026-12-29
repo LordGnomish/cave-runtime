@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from aquasecurity/trivy, Apache-2.0: Copyright 2019-2020 Aqua Security Software Ltd.
+// Ported in part from gitleaks/gitleaks, MIT: Copyright (c) 2019 Zachary Rice
 // Source: aquasecurity/trivy@8a3177a pkg/iac/scanners/<scanner>_test.go
 // Source: gitleaks/gitleaks@9febafb config/gitleaks.toml
 //! Integration tests for cave-scan IaC + secrets + license scanners.

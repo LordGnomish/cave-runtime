@@ -7,6 +7,11 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- All layers of one project of the registry have up to 100 GiB together
+  (`RegistryStorage::with_project`); for more the answer is 403 with `DENIED`.
+  A layer that several repositories of the project have counts once.
+- Robots, rules, webhooks, preheat policies and repositories of a project that
+  is not there are 404, and no empty lists.
 - What is asked for by the name of a repository is what that one has: a layer
   is read and deleted where it was pushed or mounted, an upload goes on where it
   was begun, and the referrers are those of the repository.

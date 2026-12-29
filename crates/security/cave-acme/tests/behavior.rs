@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from smallstep/certificates, Apache-2.0: Copyright 2020 Smallstep Labs, Inc.
 //! Behavioral integration tests for `cave_acme::server::AcmeServer`.
 //!
 //! These port server-side ACME state-transition behaviors from

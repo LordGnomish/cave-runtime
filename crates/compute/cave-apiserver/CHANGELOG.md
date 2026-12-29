@@ -7,6 +7,8 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- The lock of the store is fair: whoever waits has it after a moment, also while
+  somebody else writes one object after the other.
 - What the rules of roles give is decided in the crate `cave-rights`, whose
   names `rbac` passes on. `PolicyRule` and `Subject` are plain types now, which
   are not read from JSON; the ones of the objects are in `resources`.

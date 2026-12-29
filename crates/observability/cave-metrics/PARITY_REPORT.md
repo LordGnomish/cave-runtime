@@ -68,17 +68,17 @@ All 8 gates: **PASS**.
 | `pkg/promql/parser/{lex,parse,ast}.go` | `src/promql/{lexer,parser,ast}.rs` | wire-faithful |
 | `pkg/promql/engine.go` | `src/promql/engine.rs` | semantic |
 | `pkg/promql/functions.go` | `src/promql/functions.rs` | wire-faithful (rate / irate / increase / delta / deriv / predict_linear / resets / changes / *_over_time / quantile_over_time) |
-| `pkg/tsdb/{head,wal,block,compact}.go` | `src/tsdb/*.rs` + `src/storage.rs` | semantic (Gorilla XOR, segment-based WAL) |
-| `pkg/scrape/{manager,target,scrape}.go` | `src/scrape/*.rs` + `src/scraper.rs` | semantic |
-| `pkg/rules/{manager,recording,alerting}.go` | `src/rules/*.rs` + `src/alerting.rs` | semantic (pending → firing after for-window) |
+| `pkg/tsdb/{head,wal,block,compact}.go` | `src/tsdb/*.rs` | semantic (Gorilla XOR, segment-based WAL) |
+| `pkg/scrape/{manager,target,scrape}.go` | `src/scrape/*.rs` | semantic |
+| `pkg/rules/{manager,recording,alerting}.go` | `src/rules/*.rs` | semantic (pending → firing after for-window) |
 | `web/api/v1/api.go` | `src/api/*.rs` (8 modules) | wire-faithful (HTTP API v1) |
 | `web/federate.go` | `src/api/federation.rs` + `src/multitenant.rs` | wire-faithful |
-| `storage/remote (write)` | `src/remote_write.rs` + `src/api/remote_write.rs` | wire-faithful (protobuf + snappy) |
-| `vendor expfmt + OpenMetrics` | `src/exposition.rs` + `src/ingestion/{exposition,openmetrics}.rs` | wire-faithful |
+| `storage/remote (write)` | `src/ingestion/remote_write.rs` + `src/api/remote.rs` | wire-faithful (protobuf + snappy) |
+| `vendor expfmt + OpenMetrics` | `src/ingestion/{exposition,openmetrics}.rs` | wire-faithful |
 | `vendor influxdb/line-protocol` | `src/ingestion/influx.rs` | wire-faithful |
 | `vendor graphite + statsd line ingest` | `src/ingestion/{graphite,statsd}.rs` | wire-faithful |
 | `vendor opentelemetry-proto (otlp metrics)` | `src/ingestion/otlp.rs` | wire-faithful |
-| `alertmanager/alertmanager` (silence + notify + dispatch slice) | `src/alertmgr/*.rs` + `src/alertmanager.rs` | semantic |
+| `alertmanager/alertmanager` (silence + notify + dispatch slice) | `src/alertmgr/*.rs` | semantic |
 
 ## Partial (2)
 

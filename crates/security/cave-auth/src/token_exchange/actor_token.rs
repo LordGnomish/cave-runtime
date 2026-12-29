@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: keycloak/keycloak@26.8.4 services/.../protocol/oidc/tokenexchange/TokenExchangeDelegationProvider.java + RFC 8693 §2.1, §4.1, §4.4
 //
 //! `actor_token` (delegation) handling.

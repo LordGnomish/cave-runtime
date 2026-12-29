@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from kata-containers/kata-containers, Apache-2.0: Copyright (c) Intel Corporation; Copyright (c) HyperHQ Inc.
 // NOTICE: containerd shim v2 API adapted from kata-containers
 // src/runtime/cmd/containerd-shim-kata-v2/* (Apache-2.0).
 //! containerd-shim-kata-v2 — Task Service v2 API.

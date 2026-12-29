@@ -5,12 +5,13 @@
 [![Charter: v2 8-gate](https://img.shields.io/badge/Charter-v2_8--gate-green.svg)](#charter-v2-8-gates-per-crate)
 [![Honest fill-ratio](https://img.shields.io/badge/parity-honest_measured-brightgreen.svg)](docs/parity/parity-index.json)
 
-**Sovereign, self-healing, self-improving Cloud OS. Multi-tenant by
-construction. Line-by-line TDD reimplementation of best-of-breed upstream
-projects in Rust — under one unified runtime, under one license.**
+**Sovereign Cloud OS in Rust. Multi-tenant by construction. Best-of-breed
+upstream projects, reimplemented and in part ported, in one program and under
+one license. The goal is a platform that heals and improves itself.**
 
 > Status: pre-v1. OSS launch: **21 May 2026**.
 > Decision record: [docs/adr/](docs/adr/).
+> What it does today and what is a goal: [What runs today](#what-runs-today).
 
 ---
 
@@ -27,17 +28,73 @@ WAL, EventBus, Labels, SPIFFE identity, MVCC store) from `cave-kernel`.
 Because every upstream is reimplemented under one roof:
 
 - **Duplicated concerns** (state replication, identity, rate-limiting,
-  backoff, watch, lease, MVCC) live once in `cave-kernel` and every module
-  uses the same battle-tested implementation.
+  backoff, watch, lease, MVCC) have one place, `cave-kernel`, for the modules
+  to share.
 - **Cross-module verbs** that no single upstream CLI can express
   (federated watch, consistent cross-module snapshot, tenant-scoped policy,
-  one-shot drain across mesh + gateway + apiserver) ship as first-class
-  capabilities.
-- **A single upgrade path** rolls the whole platform forward with
-  zero user-visible downtime.
+  one-shot drain across mesh + gateway + apiserver) become possible. They are
+  a goal.
+- **A single upgrade path** can roll the whole platform forward. That nobody
+  notices it is a goal.
 
-**This is not a thin wrapper over existing projects.** It is a from-scratch
-Rust implementation that passes the upstream's own test vectors.
+**This is not a thin wrapper over existing projects.** It is Rust, written to
+behave like them and in part ported from their source;
+[CREDITS.md](CREDITS.md#how-each-crate-was-made) says which crate is what.
+
+## What runs today
+
+The list is long and the program is young: most crates are libraries with a
+REST interface or none, and a few are parts of a cluster that were tried with
+the programs they stand in for. With `--run-pods` a Linux computer is a cluster
+of one node that runs what somebody applies:
+[One computer](docs/runbook/06-one-computer.md) says what it needs, who can
+become root by it, and what does not work yet.
+
+<!-- written by scripts/parts.py, from here -->
+
+| Part | Crate | `cave-runtime` starts it | Tried with |
+|---|---|---|---|
+| Portal and REST paths | `cave-portal` | port 8080, HTTP | [`curl` and `cavectl`, the lines of the quickstart](scripts/quickstart_smoke.sh) |
+| etcd | `cave-etcd` | port 2379, TLS, with a cluster | [the Rust client `etcd-client`](crates/ops/cave-runtime/src/cluster_tests/etcd_clients.rs) |
+| Kubernetes API | `cave-apiserver` | port 6443, TLS, with a cluster | [answers recorded from a kube-apiserver 1.34.13](crates/compute/cave-apiserver/tests/kubernetes_answers.rs) |
+| Copies on several nodes (Raft) | `cave-runtime` | with a cluster of several nodes | [three nodes on one computer, one of them killed](scripts/raft_3node_smoke.sh) |
+| Scheduler | `cave-scheduler` | with `--run-pods`, on Linux | [the same pods as kube-scheduler 1.38.0](crates/compute/cave-scheduler/tests/compare_with_kubernetes.rs) |
+| Controllers | `cave-controller-manager` | with `--run-pods`, on Linux | [the same manifests as kube-controller-manager 1.38.0](crates/compute/cave-controller-manager/tests/compare_with_kubernetes.rs) |
+| Pods | `cave-kubelet` | with `--run-pods`, on Linux | [a kube-apiserver 1.38.0 and real containers](crates/compute/cave-kubelet/tests/node_real.rs) |
+| Containers | `cave-cri` | with `--run-pods`, on Linux | [real containers](crates/compute/cave-cri/tests/containers.rs) |
+| Pod network | `cave-net` | with `--run-pods`, on Linux | [network namespaces and nftables of Linux](crates/networking/cave-net/tests/pod_network.rs) |
+| Addresses of services | `cave-kube-proxy` | with `--run-pods`, on Linux | [network namespaces and nftables of Linux, a kube-apiserver 1.38.0](crates/compute/cave-kube-proxy/tests/service_rules.rs) |
+| Names of services | `cave-dns` | with `--run-pods`, on Linux | [the questions of a pod, the same to CoreDNS](crates/networking/cave-dns/tests/cluster_dns.rs) |
+| Kafka and Pulsar protocols | `cave-streams` | **not started yet** | [tests of its own](crates/data/cave-streams/tests/upstream_port.rs) |
+| MongoDB protocol | `cave-docdb` | **not started yet** | [tests of its own](crates/data/cave-docdb/tests/integration.rs) |
+| PostgreSQL protocol | `cave-rdbms` | **not started yet** | [tests of its own](crates/data/cave-rdbms/tests/test_gap_close_edges.rs) |
+| Redis protocol | `cave-cache` | **not started yet** | [tests of its own](crates/data/cave-cache/tests/upstream_port.rs) |
+
+**Paths on port 8080** come from 70 crates: `cave-admission`, `cave-ai-obs`, `cave-alerts`, `cave-apiserver`, `cave-artifacts`, `cave-auth`, `cave-backup`, `cave-certs`, `cave-changelog`, `cave-chaos`, `cave-chat`, `cave-cluster`, `cave-compliance`, `cave-container-scan`, `cave-cost`, `cave-cost-alloc`, `cave-cri`, `cave-crm`, `cave-dashboard`, `cave-dast`, `cave-deploy`, `cave-devlake`, `cave-dns`, `cave-docdb`, `cave-docs`, `cave-docs-site`, `cave-erp`, `cave-etcd`, `cave-flags`, `cave-forensics`, `cave-gateway`, `cave-gitops-config`, `cave-incidents`, `cave-infra`, `cave-kamaji`, `cave-kubelet`, `cave-lint`, `cave-llm-gateway`, `cave-logs`, `cave-mesh`, `cave-metrics`, `cave-net`, `cave-oncall`, `cave-pam`, `cave-pii`, `cave-pipelines`, `cave-policy`, `cave-portal`, `cave-profiler`, `cave-rdbms`, `cave-rdbms-operator`, `cave-rollouts`, `cave-runbook`, `cave-sbom`, `cave-scaffold`, `cave-scan`, `cave-scheduler`, `cave-secrets`, `cave-security`, `cave-sign`, `cave-slo`, `cave-status`, `cave-store`, `cave-streams`, `cave-trace`, `cave-tracker`, `cave-uptime`, `cave-vault`, `cave-vulns`, `cave-workflows`.
+
+**In the program, without paths of their own**, are `cave-acme`, `cave-cloud-controller-manager`, `cave-controller-manager`, `cave-core`, `cave-db`, `cave-kernel`, `cave-kube-proxy`, `cave-rights`, `cave-upstream`, `cave-upstream-watchd`.
+
+**Programs of their own** are `cave-autopilot`, `cavectl` (`cave-cli`), `cave-llm-tracker`, `cave-local-llm`, `cave-local-llm-daemon` (`cave-local-llm`), `cave-runtime-tracker`.
+
+**Libraries only**, which no program of these has started, are 28 crates: `cave-cache`, `cave-cdc`, `cave-cilium`, `cave-crossplane`, `cave-datafusion`, `cave-desktop`, `cave-ebpf-common`, `cave-gitleaks`, `cave-ha`, `cave-hermes`, `cave-iceberg`, `cave-identity`, `cave-karpenter`, `cave-keda`, `cave-knative`, `cave-kubevirt`, `cave-lakehouse`, `cave-ledger`, `cave-permission`, `cave-pki`, `cave-portal-api`, `cave-portal-web`, `cave-registry`, `cave-sandbox`, `cave-scan-db`, `cave-search`, `cave-techdocs`, `cave-tracing`.
+
+<!-- to here -->
+
+What is a goal and not there yet:
+
+- **Healing itself.** With `--run-pods` the controllers and the kubelet of one
+  computer look after its pods. Nothing repairs a node or a cluster by itself:
+  three nodes go on when one is lost, and somebody has to bring that one back.
+- **Pods on several nodes.** The parts for it are there, and nobody has tried
+  them together. One server of a cluster can have `--run-pods`.
+- **Three copies of everything.** One node is the default, and it has the only
+  copy. With `--peers`, etcd and the Kubernetes API are on every node; most
+  paths on port 8080 keep what they know in the memory of one program.
+- **Post-quantum everywhere.** The ports 2379 and 6443 agree on keys with X25519
+  and ML-KEM-768 together, and with a classical group if the client cannot.
+  Certificates are classical, and port 8080 has no TLS.
+- **Kafka, Pulsar, MongoDB, PostgreSQL and Redis clients.** Code for their
+  protocols is in the crates, and no port for them is opened.
 
 ## Charter (v2, 8 gates per crate)
 
@@ -72,7 +129,7 @@ named upstream version — `mapped + partial + skipped` (with `scope_cuts`
 justification) over total entities. The aggregate is recomputed by
 [`scripts/build-parity-index.py`](scripts/build-parity-index.py) into
 [`docs/parity/parity-index.json`](docs/parity/parity-index.json) and surfaced
-live in the portal at `/admin/parity`.
+live in the portal at `/admin/compliance`.
 
 > If a crate claims 0.95, that means 95% of the upstream's named subsystems
 > are either mapped (real code + tests) or declared skipped with rationale
@@ -118,11 +175,11 @@ cave-runtime/
 │   ├── cave-vulns/             DefectDojo parity
 │   ├── cave-hermes/            Hermes-agent parity (local LLM gateway)
 │   ├── cave-portal/            unified admin portal (two-persona, WCAG AA)
-│   ├── cave-cli/               cavectl — upstream-parity + cave-native verbs
+│   ├── cave-cli/               cavectl, the command line of the server
 │   └── ...                     full list: Cargo.toml `[workspace.members]`
 ├── docs/adr/                   architectural decisions (context + rationale)
 ├── docs/parity/                live parity-index.json + per-crate reports
-├── docs/runbook/               operations runbooks
+├── docs/runbook/               operations runbooks, README.md says which
 ├── docs/synergy/               refactor sweep progress
 └── deploy/                     launchd plists
 ```
@@ -227,6 +284,6 @@ Agreement.
 
 ## Status
 
-Pre-v1. Live module status: `/admin/parity` on a running portal, sourced
+Pre-v1. Live module status: `/admin/compliance` on a running portal, sourced
 from `parity.manifest.toml` + `tests/parity_self_audit.rs` + test counts.
 Snapshot: [docs/parity/parity-index.json](docs/parity/parity-index.json).

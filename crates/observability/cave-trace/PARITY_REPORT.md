@@ -52,10 +52,8 @@ Subsystem-count formula matches the rest of the workspace
 ```
 src/lib.rs                             249   TraceConfig + TraceState + router + UDP agent supervisor
 src/types.rs                           627   Span + Trace + TraceId + SpanKind + SpanStatus + TagValue + TraceSearchQuery
-src/models.rs                          196   Internal storage records
 src/storage.rs                         767   ColumnarTrace + TraceRecord + Bloom filter + retention GC
 src/dependency.rs                      301   Service dependency graph extraction
-src/collector.rs                       264   Span ingestion handler + tree build + critical path
 src/query.rs                           475   QueryEngine over TraceStore + latency breakdown + bottleneck/anomaly
 src/sampling.rs                        468   Constant + Probabilistic + RateLimiting + Tail + Adaptive samplers
 src/spm.rs                             451   SPM RED metrics (request/error rate + percentiles)
@@ -64,8 +62,6 @@ src/traceql.rs                         843   TraceQL lexer + parser + AST + exec
 src/multi_tenant.rs                    171   Tenant registry + X-Scope-OrgID extraction
 src/correlation.rs                     234   Trace ↔ log + trace ↔ metric correlation
 src/analyzer.rs                        434   Latency breakdown + bottleneck + anomaly + error propagation
-src/comparison.rs                      176   PII anonymizer + trace diff
-src/otlp.rs                            318   OTLP common helpers (base64 ID coercion)
 src/error.rs                            52   TraceError + Result
 src/ingestion/jaeger.rs                955   Jaeger Thrift HTTP + Jaeger UDP agent (compact 6831 + binary 6832)
 src/ingestion/otlp.rs                  446   OTLP HTTP/JSON receiver
@@ -85,14 +81,14 @@ total                                9 742   27 files (all SPDX AGPL-3.0-or-late
 ### Core model (3)
 1. **span-model** — `model/span.go` → `src/types.rs::Span`. Trace/span IDs, kind, status, tags, events, links, resource attributes, tenant scope, baggage, log labels.
 2. **trace-model** — `model/trace.go` → `src/types.rs::Trace + ::TraceSearchQuery`. Trace aggregation, duration, root-detection, error-detection helpers.
-3. **adjuster-anonymizer-pipeline** — `model/adjuster/adjuster.go` + `cmd/anonymizer/app/anonymizer` → `src/analyzer.rs` + `src/correlation.rs` + `src/comparison.rs`. Deduplicate / normalize + PII scrub (`user.*` hashing, `http.url` query-param redaction, `db.statement` value masking).
+3. **adjuster-anonymizer-pipeline** (partial) — `model/adjuster/adjuster.go` → `src/analyzer.rs` + `src/correlation.rs`. Deduplicate / normalize. Nothing takes personal data out of a trace.
 
 ### Storage (2)
 4. **in-memory-span-store** — `plugin/storage/memory/memory.go` → `src/storage.rs`. Bloom filter, columnar trace records, per-tenant cap, retention GC.
 5. **dependency-store** — `storage/dependencystore/interface.go` → `src/dependency.rs`. Caller→callee edge extraction with call counts.
 
 ### Collector + query (4)
-6. **collector-http-handler** — `cmd/collector/app/handler.go` → `src/collector.rs` + `src/routes/ingest.rs`. Span ingest + critical-path + tree build.
+6. **collector-http-handler** — `cmd/collector/app/handler.go` → `src/routes/ingest.rs`. Span ingest.
 7. **query-service** — `cmd/query/app/querysvc/query_service.go` → `src/query.rs`. trace_by_id, traces_by_service, services, operations, dependencies, SPM lookups.
 8. **jaeger-query-rest-api** — `cmd/query/app/http_handler.go` → `src/routes/jaeger.rs`. /api/traces, /api/services, /api/dependencies, /api/metrics/*.
 9. **tempo-search-rest-api** — Tempo-compat overlay → `src/routes/tempo.rs`. /api/search + TraceQL bridge.
@@ -106,7 +102,7 @@ total                                9 742   27 files (all SPDX AGPL-3.0-or-late
 13. **multi-tenancy** — `pkg/tenancy/tenancy.go` → `src/multi_tenant.rs`. X-Scope-OrgID extraction + per-tenant store isolation + auto-register policy.
 
 ### Ingestion (5)
-14. **ingest-otlp-http** — `cmd/collector/app/handler.go` (OTLP receiver) → `src/ingestion/otlp.rs` + `src/otlp.rs`.
+14. **ingest-otlp-http** — `cmd/collector/app/handler.go` (OTLP receiver) → `src/ingestion/otlp.rs`.
 15. **ingest-jaeger-thrift-http** — `cmd/collector/app/http_handler.go` → `src/ingestion/jaeger.rs`.
 16. **ingest-jaeger-udp-agent** — `cmd/agent/app/processors` → `src/lib.rs::run_jaeger_udp_agent`. Compact protocol port 6831 + binary protocol port 6832.
 17. **ingest-zipkin-v2** — `cmd/collector/app/handler.go` (Zipkin v2) → `src/ingestion/zipkin.rs`.
