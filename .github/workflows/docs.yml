@@ -2,13 +2,14 @@ name: Docs
 
 # Markdown hygiene for the docs/ tree + repo-root README.
 #
-# Two passes:
-#   1. markdownlint  — style/structure (heading levels, list indent,
-#                       trailing whitespace, etc.). Soft gate: warnings
-#                       surface in the job log but don't fail PRs.
-#   2. lychee        — broken link checker. Hard gate on PR-touched
-#                       docs only (avoid flaky failures from upstream
-#                       links rotting in unrelated files).
+# Three passes:
+#   1. markdownlint       — style/structure (heading levels, list indent,
+#                           trailing whitespace, etc.). Soft gate: warnings
+#                           surface in the job log but don't fail PRs.
+#   2. lychee             — links from one file of ours to another. Hard gate.
+#   3. addresses outside  — the same program asks the addresses of others,
+#                           once a week. What they do turns nothing red here:
+#                           an issue says which ones do not answer.
 #
 # The Rust `cargo doc -- -D warnings` gate lives in ci.yml's `doc` job;
 # this workflow is markdown-only.
@@ -25,6 +26,8 @@ on:
     paths:
       - "**/*.md"
       - ".github/workflows/docs.yml"
+  schedule:
+    - cron: "41 4 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -37,6 +40,7 @@ concurrency:
 jobs:
   markdownlint:
     name: markdownlint
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -53,6 +57,7 @@ jobs:
 
   lychee-links:
     name: lychee link check
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -87,8 +92,45 @@ jobs:
         with:
           args: |
             --no-progress
+            --offline
+            ${{ steps.changed.outputs.files }}
+          fail: true
+
+  addresses-outside:
+    name: addresses outside
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run lychee
+        id: lychee
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: |
+            --no-progress
             --max-concurrency 4
             --timeout 30
             --accept 200,206,429
-            ${{ steps.changed.outputs.files }}
-          fail: true
+            README.md 'docs/**/*.md'
+          output: addresses.md
+          fail: false
+
+      - name: An issue says which ones do not answer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: Addresses of others that do not answer
+          STATE: ${{ steps.lychee.outputs.exit_code == '0' && 'closed' || 'open' }}
+        run: |
+          issues="repos/$GITHUB_REPOSITORY/issues"
+          number=$(gh api "$issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq 'map(select(.title == env.TITLE))[0].number // empty')
+          if [ -n "$number" ]; then
+            gh api --silent -X PATCH "$issues/$number" -F body=@addresses.md -f state="$STATE"
+          elif [ "$STATE" = open ]; then
+            gh api --silent "$issues" -f title="$TITLE" -F body=@addresses.md
+          fi

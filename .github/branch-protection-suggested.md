@@ -58,8 +58,9 @@ From `security.yml`:
 - `cargo-audit`
 - `Trivy filesystem scan`
 
-(`docs.yml` deliberately omitted — markdown-only changes shouldn't
-block merge if lychee has a transient upstream failure.)
+(`docs.yml` deliberately omitted — it runs only when a markdown file
+changes, and a required check that does not run holds every other pull
+request.)
 
 ### Other
 
