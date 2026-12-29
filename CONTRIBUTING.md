@@ -135,7 +135,7 @@ git merge -s ours origin/<branch>
 git checkout -B <branch>
 ```
 
-Whoever changes a `uses:` line runs `gh actions-lock` and commits the updated `.github/workflows/actions.lock` with that change.
+Whoever changes a `uses:` line runs `gh actions-lock --no-narrow` and commits the updated `.github/workflows/actions.lock` with that change.
 
 ## Drafts
 
