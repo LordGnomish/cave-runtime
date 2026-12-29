@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from istio/istio, Apache-2.0: Copyright Istio Authors
 //! Istio Ambient-mode parity batch.
 //!
 //! This module is a *deeper* (no-stub) parity port of the Ambient-mode

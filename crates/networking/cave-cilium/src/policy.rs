@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from cilium/cilium, Apache-2.0: Copyright Authors of Cilium
 //! CiliumNetworkPolicy CRD + policy controller.
 //!
 //! Ports the control-plane of cilium's policy engine:

@@ -40,6 +40,7 @@
 #   - Real cloud provider managed resources (out of scope; provider stubs only)
 
 [upstream]
+method = "ported"
 org        = "crossplane"
 repo       = "crossplane"
 version    = "v2.3.1"

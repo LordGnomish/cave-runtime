@@ -581,37 +581,3 @@ fn policy_rule_has_no_tenant_field_at_compile_time() {
         omit_managed_fields: false,
     };
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// `#[ignore]` — gated on richer body parsing or audit sink wiring.
-// ─────────────────────────────────────────────────────────────────────────────
-
-#[test]
-#[cfg(feature = "live-integration")]
-fn policy_yaml_round_trip_v1() {
-    // pending: port `audit/v1/types.go` YAML decode + re-encode against fixtures
-}
-
-#[test]
-#[cfg(feature = "live-integration")]
-fn policy_v1beta1_to_v1_conversion() {
-    // pending: requires audit/v1beta1 conversion shim
-}
-
-#[test]
-#[cfg(feature = "live-integration")]
-fn audit_id_propagation_through_x_audit_id_header() {
-    // pending: requires HTTP middleware — accept incoming X-Audit-ID header
-}
-
-#[test]
-#[cfg(feature = "live-integration")]
-fn webhook_audit_backend_fan_out() {
-    // pending: requires webhook backend — emit to remote sink with retries
-}
-
-#[test]
-#[cfg(feature = "live-integration")]
-fn dynamic_audit_sink_via_auditsink_resource() {
-    // pending: requires auditregistration.k8s.io/v1alpha1 (deprecated path)
-}

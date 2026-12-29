@@ -22,6 +22,7 @@
 #   * Memory: project_upstream_tracker_atom.md, upstream-tracker-finish-2026-05-19.md
 
 [upstream]
+method = "own"
 org        = "LordGnomish"
 repo       = "cave-runtime"
 version    = "v0.1.0"

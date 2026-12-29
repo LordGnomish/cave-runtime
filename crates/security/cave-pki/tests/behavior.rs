@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from smallstep/certificates, Apache-2.0: Copyright 2020 Smallstep Labs, Inc.
 //! cave-pki — portable-coverage behavioral tests.
 //!
 //! These assertions port upstream smallstep/certificates v0.30.2 behaviors

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from NousResearch/hermes-agent, MIT: Copyright (c) 2025 Nous Research
 //! Crate-wide error type. Ports the *shape* of Hermes' loose Python
 //! exceptions into a single explicit enum so callers can match on the
 //! failure mode rather than parsing strings.

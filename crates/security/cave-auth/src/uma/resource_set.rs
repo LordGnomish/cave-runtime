@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: keycloak/keycloak@v22.0.0 services/.../authorization/admin/ResourceSetService.java + Kantara UMA-FedAuthz §2
 //
 //! UMA 2.0 Resource Registration endpoint (`/uma2/resource_set`).

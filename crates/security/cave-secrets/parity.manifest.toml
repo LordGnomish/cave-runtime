@@ -5,6 +5,7 @@
 # verify flag, redacted findings).
 
 [upstream]
+method = "ported"
 org        = "trufflesecurity"
 repo       = "trufflehog"
 version    = "v3.63.7"

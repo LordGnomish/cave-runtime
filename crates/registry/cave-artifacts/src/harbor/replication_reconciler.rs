@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from goharbor/harbor, Apache-2.0: Copyright Project Harbor Authors
 // Source: goharbor/harbor src/controller/replication/controller.go
 //
 //! Replication policy reconciler.

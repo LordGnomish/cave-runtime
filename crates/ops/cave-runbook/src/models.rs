@@ -89,6 +89,7 @@ pub enum StepType {
     },
     ManualApproval {
         message: String,
+        /// Names of people, or `role:platform-admin` for all with that role.
         approvers: Vec<String>,
         timeout_seconds: u64,
     },

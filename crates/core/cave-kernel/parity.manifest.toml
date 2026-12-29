@@ -6,6 +6,7 @@
 # Stubbed 2026-05-02.
 
 [upstream]
+method = "own"
 org     = "LordGnomish"
 repo    = "cave-runtime"
 version = "v0.1.0"

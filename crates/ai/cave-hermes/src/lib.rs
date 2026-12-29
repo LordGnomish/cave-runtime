@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from NousResearch/hermes-agent, MIT: Copyright (c) 2025 Nous Research
 //! cave-hermes — Hermes-parity agent orchestration runtime.
 //!
 //! Ports the MVP surface of [NousResearch/hermes-agent] v2026.5.16 to Rust:

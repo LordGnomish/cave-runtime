@@ -19,6 +19,7 @@
 # stable JSON schema so they can land later without coordination.
 
 [upstream]
+method = "own"
 org         = "LordGnomish"
 repo        = "cave-runtime"
 version     = "2026-06-07"

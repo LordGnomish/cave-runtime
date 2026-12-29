@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from bitnami-labs/sealed-secrets, Apache-2.0: Copyright the authors of bitnami-labs/sealed-secrets
 //! Sealed Secrets — bitnami-labs/sealed-secrets v0.37.0 deep-port (Apache-2.0).
 //!
 //! source_sha = `8e4ed463552a6a6462648a9ff090a1f42abbda30`.

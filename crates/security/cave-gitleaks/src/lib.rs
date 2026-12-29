@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from gitleaks/gitleaks, MIT: Copyright (c) 2019 Zachary Rice
 //! cave-gitleaks — Gitleaks-parity secret scanner.
 //!
 //! Upstream: <https://github.com/gitleaks/gitleaks> pinned `v8.29.1`.

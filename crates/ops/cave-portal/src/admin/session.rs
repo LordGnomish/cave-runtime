@@ -52,6 +52,12 @@ fn context(claims: &JwtClaims, asked: Option<&str>) -> Result<RequestCtx, Respon
     };
     let tenant = match (persona, &claims.tenant_id) {
         (Persona::PlatformAdmin, _) => asked.map_or_else(|| Ok(TenantId::system()), read)?,
+        (Persona::TenantAdmin, Some(own)) if own == TenantId::system().as_str() => {
+            return Err(refuse(
+                StatusCode::FORBIDDEN,
+                "this name is for the platform, and no tenant can have it",
+            ));
+        }
         (Persona::TenantAdmin, Some(own)) if asked.is_none_or(|asked| asked == own) => read(own)?,
         (Persona::TenantAdmin, Some(_)) => {
             return Err(refuse(
@@ -246,3 +252,26 @@ const ALL: &[Permission] = &[
     Permission::MlflowRead,
     Permission::LiteLlmRead,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What belongs to no tenant is under this name.
+    #[test]
+    fn no_tenant_has_the_name_of_the_platform() {
+        let of = |role: &str, tenant: &str| -> JwtClaims {
+            serde_json::from_value(serde_json::json!({
+                "sub": "somebody", "email": "", "roles": [role],
+                "tenant_id": tenant, "exp": 4_102_444_800_u64,
+            }))
+            .unwrap()
+        };
+        let refused = context(&of("tenant_admin", "system"), None).unwrap_err();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        let own = context(&of("tenant_admin", "acme"), None).unwrap();
+        assert_eq!(own.tenant.as_str(), "acme");
+        let platform = context(&of("platform_admin", "system"), None).unwrap();
+        assert_eq!(platform.tenant, TenantId::system());
+    }
+}

@@ -65,10 +65,10 @@ impl DailyReport {
             "- tracked subsystems: **{}**\n",
             self.totals.tracked
         ));
-        md.push_str(&format!("- ✅ in-sync: {}\n", self.totals.in_sync));
-        md.push_str(&format!("- ⚠️ behind: {}\n", self.totals.behind));
+        md.push_str(&format!("- in-sync: {}\n", self.totals.in_sync));
+        md.push_str(&format!("- behind: {}\n", self.totals.behind));
         md.push_str(&format!(
-            "- ❔ unknown (unpinned / unresolved): {}\n",
+            "- unknown (unpinned / unresolved): {}\n",
             self.totals.unknown
         ));
         md.push_str("- phase 0: **report only, no auto-bump**\n\n");
@@ -123,7 +123,7 @@ impl DailyReport {
             self.generated_at_utc
         ));
         md.push_str(&format!(
-            "**{}** subsystems tracked — ✅ {} in-sync · ⚠️ {} behind · ❔ {} unknown. \
+            "**{}** subsystems tracked — {} in-sync · {} behind · {} unknown. \
              Phase 0: **report only, no auto-bump**.\n\n",
             self.totals.tracked, self.totals.in_sync, self.totals.behind, self.totals.unknown
         ));
@@ -136,7 +136,7 @@ impl DailyReport {
             .filter(|r| r.status == DriftStatus::Behind)
             .collect();
         behind.sort_by(|a, b| a.upstream.name.cmp(&b.upstream.name));
-        md.push_str(&format!("## ⚠️ Behind upstream ({})\n\n", behind.len()));
+        md.push_str(&format!("## Behind upstream ({})\n\n", behind.len()));
         if behind.is_empty() {
             md.push_str(
                 "_Nothing behind — every pinned port matches its latest upstream tag._\n\n",
@@ -168,7 +168,7 @@ impl DailyReport {
             .collect();
         if !in_sync.is_empty() {
             md.push_str(&format!(
-                "## ✅ In-sync ({})\n\n{}\n\n",
+                "## In-sync ({})\n\n{}\n\n",
                 in_sync.len(),
                 in_sync.join(", ")
             ));
@@ -176,7 +176,7 @@ impl DailyReport {
 
         // Port-depth LOC table (only when measured this run).
         if !measurements.is_empty() {
-            md.push_str("## 📏 Port depth — LOC (tokei)\n\n");
+            md.push_str("## Port depth — LOC (tokei)\n\n");
             md.push_str("Ratio = cave-crate code ÷ upstream code. A *focused* re-implementation, not a 1:1 line translation — read as a trend, not a parity score.\n\n");
             md.push_str("| cave module | upstream | upstream LOC | cave LOC | depth |\n");
             md.push_str("|-------------|----------|-------------:|---------:|------:|\n");
@@ -306,9 +306,9 @@ mod tests {
         };
         let md = report.to_progress_markdown(&[m]);
         assert!(md.contains("# cave-runtime-tracker — daily progress"));
-        assert!(md.contains("## ⚠️ Behind upstream (1)"));
+        assert!(md.contains("## Behind upstream (1)"));
         assert!(md.contains("v2.0.0")); // latest tag of the behind row
-        assert!(md.contains("## 📏 Port depth — LOC (tokei)"));
+        assert!(md.contains("## Port depth — LOC (tokei)"));
         assert!(md.contains("`cave-net`"));
         assert!(md.contains("3.00%")); // ratio rendered as a percentage
     }

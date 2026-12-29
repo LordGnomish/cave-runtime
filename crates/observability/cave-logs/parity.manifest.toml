@@ -24,6 +24,7 @@
 #     covering LogQL + chunks + ingestion); no duplicate crate created.
 
 [upstream]
+method = "ported"
 org     = "grafana"
 repo    = "loki"
 version = "v3.4.0"
@@ -34,17 +35,17 @@ language= "Go"
 url     = "https://github.com/grafana/loki"
 
 [parity]
-mapped_count   = 15
+mapped_count   = 14
 partial_count  = 2
 skipped_count  = 7
-unmapped_count = 0
+unmapped_count = 1
 total          = 24
-fill_ratio     = 1.0    # (mapped + partial + skipped) / total = 24/24 — every in-scope subsystem is addressed; the cross-ingester queue rebalancer was reclassified unmapped→skipped (mirrors the cross-querier scope_cut row — both deferred together to obs-stack-ray-2 since cave-logs runs single-process tokio mpsc).
-honest_ratio   = 0.8750          # (mapped 15 + skipped 6) / 24 — partial excluded
+fill_ratio     = 0.9583   # (mapped + partial + skipped) / total = 23/24
+honest_ratio   = 0.875   # (mapped + skipped) / total = 21/24
 adr_justified_ratio = 1.0        # 7 skipped (full-cluster sharding modes + multi-tenant gateway + cross-ingester queue rebalancer all deferred to obs-stack-ray-2 / cave-mesh) + 2 partials (compactor retention+dry_run; query-scheduler single-process) all architecturally justified
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source = "manifest"
-last_audit     = "2026-05-28"
+last_audit     = "2026-12-24"
 infra_only     = false
 
 [module]
@@ -61,14 +62,6 @@ local    = "src/lib.rs"
 [[files]]
 upstream = "pkg/distributor/http.go"
 local    = "src/routes.rs"
-
-[[files]]
-upstream = "pkg/distributor/distributor.go"
-local    = "src/push.rs"
-
-[[files]]
-upstream = "pkg/ingester/ingester.go"
-local    = "src/ingestion.rs"
 
 [[files]]
 upstream = "pkg/storage/chunk/cache/chunks.go"
@@ -89,14 +82,6 @@ local    = "src/limits.rs"
 [[files]]
 upstream = "pkg/util/multitenant/multitenant.go"
 local    = "src/multitenant.rs"
-
-[[files]]
-upstream = "pkg/ruler/rules/rules.go"
-local    = "src/alerting.rs"
-
-[[files]]
-upstream = "pkg/querier/querier.go"
-local    = "src/query.rs"
 
 [[files]]
 upstream = "pkg/querier/tail.go"
@@ -197,36 +182,6 @@ local_name    = "snappy_raw_compress"
 file          = "src/chunk.rs"
 
 [[functions]]
-upstream_name = "Push"
-local_name    = "ingest_log"
-file          = "src/ingestion.rs"
-
-[[functions]]
-upstream_name = "PushBatch"
-local_name    = "ingest_batch"
-file          = "src/ingestion.rs"
-
-[[functions]]
-upstream_name = "ParseStructured"
-local_name    = "parse_structured"
-file          = "src/ingestion.rs"
-
-[[functions]]
-upstream_name = "ParseUnstructured"
-local_name    = "parse_unstructured"
-file          = "src/ingestion.rs"
-
-[[functions]]
-upstream_name = "ProcessPipeline"
-local_name    = "process_pipeline"
-file          = "src/ingestion.rs"
-
-[[functions]]
-upstream_name = "ParseLogLevel"
-local_name    = "parse_level"
-file          = "src/ingestion.rs"
-
-[[functions]]
 upstream_name = "TenantFromHeaders"
 local_name    = "tenant_from_headers"
 file          = "src/multitenant.rs"
@@ -251,20 +206,6 @@ upstream_name = "PlanCompaction"
 local_name    = "plan_compaction"
 file          = "src/multitenant.rs"
 
-[[functions]]
-upstream_name = "EvalAlerts"
-local_name    = "evaluate_all_alerts"
-file          = "src/alerting.rs"
-
-[[functions]]
-upstream_name = "DetectPattern"
-local_name    = "detect_pattern"
-file          = "src/alerting.rs"
-
-[[functions]]
-upstream_name = "DetectAnomaly"
-local_name    = "detect_anomaly"
-file          = "src/alerting.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
 
@@ -335,12 +276,12 @@ note         = "LogQL evaluator (log + metric queries, vector aggregations)"
 
 [[mapped]]
 upstream_pkg = "grafana/loki:pkg/distributor (push)"
-local_files  = ["src/push.rs", "src/routes.rs"]
+local_files  = ["src/routes.rs"]
 note         = "Push endpoint (JSON + protobuf+snappy), tenant routing, stream sharding"
 
 [[mapped]]
 upstream_pkg = "grafana/loki:pkg/ingester"
-local_files  = ["src/ingestion.rs"]
+local_files  = ["src/store.rs", "src/chunk.rs"]
 note         = "Ingester chain — head flush threshold, chunk roll, replay-from-WAL semantics"
 
 [[mapped]]
@@ -360,13 +301,12 @@ note         = "X-Scope-OrgID extraction, tenant label injection, per-tenant lim
 
 [[mapped]]
 upstream_pkg = "grafana/loki:pkg/querier (query + label + series)"
-local_files  = ["src/query.rs", "src/tail.rs"]
+local_files  = ["src/tail.rs"]
 note         = "Query, query_range, labels, label values, series, tail (WebSocket)"
 
-[[mapped]]
+[[unmapped]]
 upstream_pkg = "grafana/loki:pkg/ruler (alerting rules)"
-local_files  = ["src/alerting.rs"]
-note         = "Loki ruler — pattern detection + anomaly detection + recording rules"
+reason = "the file was compiled by nobody and is gone; nothing keeps or evaluates rules"
 
 [[mapped]]
 upstream_pkg = "grafana/loki:pkg/logproto (protobuf wire)"

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from pulp/pulpcore, GPL-2.0-or-later: Copyright © 2014 Pulp Project developers
 // Source: pulp/pulpcore@0f991c2fa2bf6c8635e8a2de064ef04dacbbcf4f pulpcore/app/tasks/repository.py + pulpcore/app/models/task.py
 //! Async task queue — Pulp v3 task system.
 //!

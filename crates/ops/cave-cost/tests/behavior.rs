@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from opencost/opencost, Apache-2.0: Copyright 2022-2025 Cloud Native Computing Foundation
 //! Behavioral integration tests for cave-cost.
 //!
 //! These exercise public cost-math behaviors that port upstream OpenCost v1.108.0

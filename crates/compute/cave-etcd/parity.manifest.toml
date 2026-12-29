@@ -35,6 +35,7 @@
 org        = "etcd-io"
 repo       = "etcd"
 version    = "v3.7.5"
+method = "ported"
 source_sha = "fa584c3d18508839a18415675572391aeacd0646"
 name       = "etcd"
 license    = "Apache-2.0"
@@ -751,7 +752,7 @@ note         = "Compaction is operator-triggered; auto-compactor is a subset"
 
 [[mapped]]
 upstream_pkg = "client/v3/credentials/"
-local_files  = ["../cave-runtime/src/cluster_runtime.rs"]
+local_files  = ["../../ops/cave-runtime/src/cluster_runtime.rs"]
 note         = "TLS credential handling moved to cave-runtime cluster boot"
 
 # ─── Skipped (35) ────────────────────────────────────────────────────────────

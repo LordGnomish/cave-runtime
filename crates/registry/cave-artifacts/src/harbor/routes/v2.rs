@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from goharbor/harbor, Apache-2.0: Copyright Project Harbor Authors
 // Source: goharbor/harbor@c80058d52f555c9bd4552ea14c9d3e73ba0e4b12 src/server/registry/handler.go + OCI distribution-spec v1.1
 //! Docker Registry V2 + OCI Distribution Spec 1.1 routes.
 //!
@@ -20,7 +21,7 @@ use std::{collections::HashMap, sync::Arc};
 use crate::harbor::{
     RegistryState, Writer,
     models::{
-        Catalog, ERR_BLOB_UNKNOWN, ERR_BLOB_UPLOAD_INVALID, ERR_BLOB_UPLOAD_UNKNOWN,
+        Catalog, ERR_BLOB_UNKNOWN, ERR_BLOB_UPLOAD_INVALID, ERR_BLOB_UPLOAD_UNKNOWN, ERR_DENIED,
         ERR_DIGEST_INVALID, ERR_MANIFEST_UNKNOWN, ERR_NAME_UNKNOWN, ERR_SIZE_INVALID,
         ERR_TOO_MANY_REQUESTS, ERR_UNSUPPORTED, ReferrersResponse, RegistryErrors, TagList, V2Op,
         classify_v2_path,
@@ -395,6 +396,7 @@ fn upload_error(error: &UploadError) -> Response {
         UploadError::Unknown => (StatusCode::NOT_FOUND, ERR_BLOB_UPLOAD_UNKNOWN),
         UploadError::TooLong(_) => (StatusCode::PAYLOAD_TOO_LARGE, ERR_SIZE_INVALID),
         UploadError::TooMuch(_) => (StatusCode::TOO_MANY_REQUESTS, ERR_TOO_MANY_REQUESTS),
+        UploadError::ProjectFull(_) => (StatusCode::FORBIDDEN, ERR_DENIED),
         UploadError::BrokenOff => (StatusCode::BAD_REQUEST, ERR_BLOB_UPLOAD_INVALID),
         UploadError::Digest => {
             let message = "digest mismatch — blob corrupted";

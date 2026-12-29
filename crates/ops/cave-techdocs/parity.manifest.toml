@@ -5,6 +5,7 @@
 # Stubbed 2026-05-02. Bump dispatch happens against cave-portal.
 
 [upstream]
+method = "ported"
 org     = "backstage"
 repo    = "backstage"
 version = "v1.50.4"

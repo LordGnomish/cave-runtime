@@ -6,6 +6,7 @@
 # Secondary upstream: DependencyTrack/dependency-track  https://github.com/DependencyTrack/dependency-track
 
 [upstream]
+method = "ported"
 org      = "DefectDojo"
 repo     = "django-DefectDojo"
 version  = "v2.58.2"

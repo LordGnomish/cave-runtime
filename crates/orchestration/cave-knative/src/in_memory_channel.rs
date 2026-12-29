@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from knative/eventing, Apache-2.0: Copyright The Knative Authors
 //! In-memory channel implementation — `pkg/reconciler/channel/in_memory`.
 //!
 //! The IMC (In-Memory Channel) is Knative Eventing's default channel

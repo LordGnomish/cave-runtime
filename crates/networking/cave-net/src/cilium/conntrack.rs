@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from cilium/cilium, Apache-2.0: Copyright Authors of Cilium
+// Ported in part from cilium/cilium/bpf, BSD-2-Clause: Copyright Authors of Cilium; Copyright (C) 2006 Bob Jenkins; Copyright (C) 2006-2020 Authors of the Linux kernel
 //! Connection tracking — Cilium's per-flow state table.
 //!
 //! Mirrors `bpf/lib/conntrack.h` (the kernel-side state machine) and

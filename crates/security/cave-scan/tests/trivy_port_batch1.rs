@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from aquasecurity/trivy, Apache-2.0: Copyright 2019-2020 Aqua Security Software Ltd.
 // Source: aquasecurity/trivy@8a3177a pkg/fanal/{analyzer,types,artifact}/...
 //
 // Line-by-line ports of Trivy v0.70.0 table-driven Go tests.

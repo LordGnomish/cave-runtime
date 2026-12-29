@@ -1022,6 +1022,15 @@ impl ObjectStore {
         Ok(upload_id)
     }
 
+    /// An error unless `upload_id` was begun for this key of this bucket.
+    pub async fn is_upload_of(&self, bucket: &str, key: &str, upload_id: &str) -> StoreResult<()> {
+        let multiparts = self.multiparts.read().await;
+        match multiparts.get(upload_id) {
+            Some(upload) if upload.bucket == bucket && upload.key == key => Ok(()),
+            _ => Err(StoreError::NoSuchUpload(upload_id.to_string())),
+        }
+    }
+
     pub async fn upload_part(
         &self,
         upload_id: &str,

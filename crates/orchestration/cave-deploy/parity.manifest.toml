@@ -40,6 +40,7 @@
 #   - SCM-Provider generator     → Phase 2
 
 [upstream]
+method = "ported"
 org        = "argoproj"
 repo       = "argo-cd"
 version    = "v3.4.2"

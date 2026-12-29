@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from cilium/cilium, Apache-2.0: Copyright Authors of Cilium
 //! Tests of ours for what these files of Cilium test. They are no ports line by
 //! line, and most names after "Upstream:" are descriptions: Cilium 1.20.6 has no
 //! test or case of that name. `[[upstream_test]]` in `parity.manifest.toml` names

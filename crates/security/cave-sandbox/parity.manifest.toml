@@ -4,6 +4,7 @@
 
 # ── primary upstream: gVisor (Sentry/Gofer) ──────────────────────────────────
 [upstream]
+method = "ported"
 org        = "google"
 repo       = "gvisor"
 version    = "release-20260520.0"

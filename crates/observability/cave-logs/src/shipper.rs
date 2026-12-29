@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from grafana/loki, AGPL-3.0: Copyright the authors of grafana/loki
 //! Shipper variants — `pkg/storage/stores/shipper/{boltdb,tsdb}`.
 //!
 //! Upstream Loki ships index files to object storage on a periodic

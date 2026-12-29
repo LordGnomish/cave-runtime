@@ -7,6 +7,7 @@
 # transactions/savepoints, and information_schema/pg_catalog views.
 
 [upstream]
+method = "reimplemented"
 org         = "postgres"
 repo        = "postgres"
 version     = "16.0"
@@ -145,10 +146,6 @@ local    = "src/executor/functions.rs"
 [[files]]
 upstream = "src/backend/executor/execExpr.c"
 local    = "src/executor/values.rs"
-
-[[files]]
-upstream = "src/backend/executor/spi.c"
-local    = "src/executor/dml.rs"
 
 [[files]]
 upstream = "src/backend/access/transam/xact.c"

@@ -11,6 +11,7 @@
 # (PQC) JWS keys, plus an Okta and a generic OIDC adapter.
 
 [upstream]
+method = "ported"
 org        = "keycloak"
 repo       = "keycloak"
 version    = "v22.0.0"
@@ -615,12 +616,6 @@ path        = "/admin/auth/webauthn"
 crate       = "cave-portal"
 note        = "Per-user passkey/security-key console: registered credentials list (aaguid, transports, last-used, sign_count), enroll-new-credential ceremony, revoke. Page implementation handled by sibling agent A6; cave-auth provides the backing trait."
 
-[[surfaces]]
-kind        = "cli"
-path        = "cavectl auth webauthn {register-options,verify-attestation,assert-options,verify-assertion}"
-crate       = "cavectl"
-note        = "Parse-only surface today (crates/cave-cli/src/auth/webauthn.rs); HTTP wiring lands when the portal page goes live."
-
 # ── Upstream test ports (webauthn4j test suite + W3C L2 vectors) ────────────
 
 # ─── A1 mission additions (Keycloak v22.0.0 SAML broker port, 2026-05-15) ──
@@ -667,21 +662,6 @@ kind          = "http"
 upstream_path = "/realms/{realm}/protocol/saml"
 local_path    = "/admin/auth/saml"
 note          = "Portal page declared by A1 — actual page implementation is A6 scope"
-
-[[surfaces]]
-kind          = "cli"
-upstream_path = "kcadm.sh get realms/{realm}/clients/{id}/installation/providers/saml-idp-descriptor"
-local_path    = "cavectl auth saml parse-metadata"
-
-[[surfaces]]
-kind          = "cli"
-upstream_path = "kcadm.sh sign saml-authn-request"
-local_path    = "cavectl auth saml sign-request"
-
-[[surfaces]]
-kind          = "cli"
-upstream_path = "kcadm.sh verify saml-response"
-local_path    = "cavectl auth saml verify-response"
 
 # ── Phase 3 close-out (2026-05-17) — new module mappings ───────────────────────
 

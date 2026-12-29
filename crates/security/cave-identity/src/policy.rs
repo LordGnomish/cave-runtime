@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from spiffe/spire, Apache-2.0: Copyright The SPIFFE Project & Scytale, Inc
 // NOTICE: upstream is spiffe/spire (Apache-2.0). Admission policy line-ported
 // from pkg/server/api/entry/v1/service.go::CreateEntries (admin/downstream
 // validation + TTL clamp).

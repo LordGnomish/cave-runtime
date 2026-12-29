@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from prometheus/alertmanager, Apache-2.0: Copyright 2013-2015 The Prometheus Authors
 //! Strict-TDD RED — 2026-05-30
 //!
 //! Line-port of the pure in-memory notification-log core from upstream

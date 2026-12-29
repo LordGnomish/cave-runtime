@@ -7,6 +7,19 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- **A data source has to show a certificate that is good.** One with a
+  certificate of an own authority needs that authority in `jsonData.tlsCACert`,
+  in PEM; without it the check and the queries fail and say why.
+- Prometheus and Loki are asked for the time of the request, `from` to `to`:
+  `now`, `now-6h` (or s, m, d, w, M, y), milliseconds or a date with its zone.
+  Until now each query named a time that neither of them reads, and the answer
+  was "HTTP 400". A time that cannot be read, like `now/d`, is an error 400 of
+  the query.
+- Kinds of data sources that cannot be asked yet (all but Prometheus and Loki)
+  say so when they are queried, in place of an empty answer, and databases when
+  they are checked.
+- An answer that is kept (`queryCachingTTL`) is for its own query.
+
 - `GET /api/user` says who asks, by the token of the request, and which role in
   the organization that gives; without a token it answers 401. Before, everybody
   was `admin` there.

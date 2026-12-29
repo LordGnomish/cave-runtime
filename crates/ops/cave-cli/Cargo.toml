@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "CAVE Runtime CLI — single binary, native + compatibility surfaces (per ADR-RUNTIME-CLI-CONSOLIDATION-001)"
+description = "The command line of cave-runtime"
 authors.workspace = true
 homepage.workspace = true
 documentation = "https://docs.rs/cavectl"
@@ -23,12 +23,10 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
 clap = { workspace = true, features = ["env"] }
 colored = "3"
-parking_lot.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -59,3 +57,4 @@ cave-etcd = { path = "../../compute/cave-etcd" }
 # What the server writes for cavectl, and the check in front of its routers.
 cave-auth = { path = "../../security/cave-auth" }
 tempfile = "3"
+parking_lot = { workspace = true }

@@ -2,6 +2,7 @@
 # Upstream: ollama/ollama  https://github.com/ollama/ollama
 
 [upstream]
+method = "reimplemented"
 org        = "ollama"
 repo       = "ollama"
 version    = "v0.3.0"

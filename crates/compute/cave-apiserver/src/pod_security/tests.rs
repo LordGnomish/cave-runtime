@@ -414,21 +414,3 @@ fn psa_plugin_tenant_scoping() {
     assert!(!acme_r.allowed, "acme has Restricted, hostNetwork denied");
     assert!(globex_r.allowed, "globex has no policy, allowed");
 }
-
-#[test]
-#[cfg(feature = "live-integration")]
-fn psa_audit_emits_audit_annotation() {
-    // pending: M4 hand-off — audit annotation map population
-}
-
-#[test]
-#[cfg(feature = "live-integration")]
-fn psa_pod_template_propagation() {
-    // pending: requires Deployment/StatefulSet pod template introspection
-}
-
-#[test]
-#[cfg(feature = "live-integration")]
-fn psa_exemptions_by_user_and_namespace() {
-    // pending: requires PodSecurityConfiguration exemptions list
-}

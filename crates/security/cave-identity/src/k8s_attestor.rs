@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from spiffe/spire, Apache-2.0: Copyright The SPIFFE Project & Scytale, Inc
 // NOTICE: upstream is spiffe/spire (Apache-2.0). Selector emission rules
 // line-ported from pkg/agent/plugin/workloadattestor/k8s/k8s.go +
 // pkg/agent/plugin/nodeattestor/k8s_psat/psat.go.
