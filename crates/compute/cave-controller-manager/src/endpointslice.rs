@@ -3,7 +3,7 @@
 //! EndpointSlice controller — projects ready pods into one or more
 //! `discovery.k8s.io/v1.EndpointSlice` objects.
 //!
-//! Upstream: [`pkg/controller/endpointslice`]. The full controller chunks
+//! Upstream: `pkg/controller/endpointslice`. The full controller chunks
 //! endpoints across slices, manages slice ownership labels, and reconciles
 //! topology hints. This scaffold implements the chunking arithmetic.
 

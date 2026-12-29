@@ -11,7 +11,8 @@ the runtime hits `v1.0`.
   list of approvers of the step; `decided_by` in the request does not count. An
   entry of the list is the name of a person, or `role:platform-admin` for
   everybody with that role. The built-in runbooks ask the administrators of the
-  platform; they named teams, which nobody can sign in as.
+  platform; they named teams, which nobody can sign in as. The server lets only
+  administrators of the platform decide, so a person on the list has to be one.
 - A run is started by who is signed in, too, and not by who `triggered_by` names.
 - Tracked under `parity.manifest.toml` — see `docs/PARITY_INDEX.md` for the
   current fill / honest ratios.

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from gravitee-io/gravitee-api-management, Apache-2.0: Copyright © The Gravitee team
 //! Gravitee API / Plan / Application / Subscription port.
 //!
 //! Surfaces ported from Gravitee APIM v4.x:

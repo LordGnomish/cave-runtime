@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from jaegertracing/jaeger, Apache-2.0: Copyright 2015-2019 The Jaeger Project Authors
 //! Synthetic trace generator — a faithful in-crate line-port of Jaeger's
 //! `tracegen` load tester (jaegertracing/jaeger v1.52.0,
 //! `internal/tracegen/config.go` + `internal/tracegen/worker.go`).
@@ -7,7 +8,7 @@
 //! Upstream `tracegen` is shipped as a standalone binary (`cmd/tracegen`)
 //! that emits synthetic traces over OTLP for load testing. The *binary*,
 //! its CLI flag plumbing, and the OTLP exporter are out of scope (operational
-//! packaging — see manifest [[scope_cuts]] standalone-cli-binaries). What is
+//! packaging — see manifest `[[scope_cuts]]` standalone-cli-binaries). What is
 //! genuinely in-crate is the deterministic **span-shape construction
 //! algorithm**: each trace is a root SERVER span `"lets-go"` carrying the two
 //! canonical peer attributes, plus `child_spans` child CLIENT spans named

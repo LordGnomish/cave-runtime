@@ -55,15 +55,22 @@ what they can count on, nor somebody who changes a file what they have to do.
 | In the folder | What it is | Form |
 | --- | --- | --- |
 | `jwt.key` | signs the tokens of the server | text |
+| `local-admin-<address>-<port>.token` | a token for the administrator at this computer, a new one about every minute | text |
+| `people.json` | the people who sign in, and their sessions | JSON |
+| `first-admin.password` | the first password of `admin`, until the first sign-in | text |
 | `cluster.json`, `pki/`, `kubeconfig/` | from `cluster init` | JSON, PEM |
 | `manifests/`, `bootstrap-tokens.json` | from `cluster init` | YAML, JSON |
 | `etcd/snapshot.bin` | keys, leases, users and roles | binary, form 1, 2 or 3 |
 | `etcd/wal.log` | every change of a key or a lease | records, one after the other, each with the number of its kind |
 | `apiserver/snapshot.json` | the objects | JSON |
 | `apiserver/wal.log` | every change of an object | records of JSON |
+| `raft/state.bin` | with several nodes: the vote and the log of this one | JSON |
+| `*.kept-1`, `*.cut-1` … | what a start has set aside, see point 6 | as the file they are from |
+| `join.yaml`, `master-ca.crt`, `kubelet/` | from `cluster join` | YAML, PEM |
 
-With #83 comes `people.json`, and with [#94][94] the folders of containers and
-pods. The same goes for them.
+With `--run-pods` ([#94][94]) come `kubelet/` and `network/` for the pods and
+their addresses, and outside of this folder `/var/lib/cave` (`CAVE_ROOT_DIR`) for
+containers and their layers.
 
 ## Alternatives considered
 

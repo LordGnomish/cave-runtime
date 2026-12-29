@@ -84,7 +84,7 @@ projects by licence and names the files that are not ours.
 | `cave-logs` | [grafana/loki](https://github.com/grafana/loki) | v3.4.0 | AGPL-3.0 |
 | `cave-mesh` | [istio/istio](https://github.com/istio/istio) | 1.30.0 | Apache-2.0 |
 | `cave-metrics` | [prometheus/prometheus](https://github.com/prometheus/prometheus) | v3.3.0 | Apache-2.0 |
-| `cave-net` | [cilium/cilium](https://github.com/cilium/cilium) | v1.19.3 | Apache-2.0 |
+| `cave-net` | [cilium/cilium](https://github.com/cilium/cilium) | v1.20.6 | Apache-2.0 |
 | `cave-oncall` | [grafana/oncall](https://github.com/grafana/oncall) | v1.10.0 | AGPL-3.0 |
 | `cave-pam` | [gravitational/teleport](https://github.com/gravitational/teleport) | v17.0.4 | AGPL-3.0 |
 | `cave-permission` | [casbin/casbin](https://github.com/casbin/casbin) | v3.10.0 | Apache-2.0 |
@@ -112,7 +112,7 @@ projects by licence and names the files that are not ours.
 | `cave-scan` | [aquasecurity/trivy](https://github.com/aquasecurity/trivy) | v0.70.0 | Apache-2.0 |
 | `cave-scan-db` | [aquasecurity/trivy-db](https://github.com/aquasecurity/trivy-db) | v0.0.0-20260218021500-2034dd8a | Apache-2.0 |
 | `cave-scheduler` | [kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) | v1.36.0 | Apache-2.0 |
-| `cave-search` | [manticoresoftware/manticoresearch](https://github.com/manticoresoftware/manticoresearch) | 25.8.2 | GPL-2.0 |
+| `cave-search` | [manticoresoftware/manticoresearch](https://github.com/manticoresoftware/manticoresearch) | 25.8.2 | GPL-3.0-or-later |
 | `cave-secrets` | [trufflesecurity/trufflehog](https://github.com/trufflesecurity/trufflehog) | v3.63.7 | AGPL-3.0 |
 | `cave-security` | [falcosecurity/falco](https://github.com/falcosecurity/falco) | v0.36.0 | Apache-2.0 |
 | `cave-security` | [aquasecurity/trivy](https://github.com/aquasecurity/trivy) | v0.48.0 | Apache-2.0 |

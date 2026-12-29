@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from kubernetes/kubernetes, Apache-2.0: Copyright The Kubernetes Authors
 //! Deployment controller — tracks `apps/v1.Deployment` and its owned
 //! ReplicaSets.
 //!
-//! Upstream: [`pkg/controller/deployment`]. The full controller does
+//! Upstream: `pkg/controller/deployment`. The full controller does
 //! rolling-update planning (max-surge / max-unavailable), rollback, pause,
 //! and ReplicaSet GC. This scaffold implements only replica diffing and
 //! defers strategy bodies to [`unimplemented!`].

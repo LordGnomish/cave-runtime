@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from prometheus/prometheus, Apache-2.0: Copyright 2012-2015 The Prometheus Authors
 //! Sharded alert notifier with per-Alertmanager retry budgets.
 //!
 //! upstream: prometheus/prometheus — pkg/notifier/notifier.go
@@ -7,7 +8,7 @@
 //! The upstream `Notifier` keeps one queue per Alertmanager peer, applies
 //! a token-bucket retry budget per peer, and dispatches alert
 //! notifications round-robin across peers that still have budget. We
-//! port that shape: a `ShardedNotifier` owns a Vec<PeerQueue> indexed
+//! port that shape: a `ShardedNotifier` owns a `Vec<PeerQueue>` indexed
 //! by Alertmanager URL.
 
 use std::collections::VecDeque;

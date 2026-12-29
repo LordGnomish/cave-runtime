@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from open-policy-agent/gatekeeper, Apache-2.0: Copyright 2018-2020 The Gatekeeper Authors
 //! Strict-TDD: Gatekeeper expansion engine (gatekeeper pkg/expansion/*).
 //!
 //! Faithful line-port of:

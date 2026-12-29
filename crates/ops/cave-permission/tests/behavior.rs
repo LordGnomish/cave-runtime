@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from casbin/casbin, Apache-2.0: Copyright 2017 The casbin Authors
 //! Strict-TDD portable-coverage fills for the Casbin core embedded in
 //! `cave-permission`.
 //!

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from spiffe/spire, Apache-2.0: Copyright The SPIFFE Project & Scytale, Inc
 // NOTICE: upstream is spiffe/spire (Apache-2.0). Manager loop + SDS stub
 // line-ported from pkg/agent/manager/manager.go +
 // pkg/agent/endpoints/sdsv3/handler.go.
@@ -6,7 +7,7 @@
 //! Agent-side SVID manager + SDS v3 envoy compatibility stub.
 //!
 //! Drives X.509-SVID rotation per registration entry, keeps a cache, and
-//! exposes Envoy SDS v3 [`SecretFetch`] semantics. Real wire SDS goes over
+//! exposes Envoy SDS v3 `SecretFetch` semantics. Real wire SDS goes over
 //! gRPC and is intentionally a Charter-scope_cut — the stub returns the
 //! data Envoy would otherwise stream.
 

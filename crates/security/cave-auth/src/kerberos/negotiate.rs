@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: keycloak/keycloak@v22.0.0 federation/kerberos/src/main/java/org/keycloak/federation/kerberos/impl/SPNEGOAuthenticator.java + RFC 4559 (HTTP Negotiate)
 
 //! HTTP `Negotiate` Authorization scheme. RFC 4559 wires SPNEGO
@@ -14,7 +15,7 @@ use super::gssapi::InitialContextToken;
 use super::spnego::NegTokenInit;
 
 /// HTTP-side handler. Stateless — the caller decides what to do
-/// when [`decode_request`] returns `Ok`.
+/// when `decode_request` returns `Ok`.
 pub struct NegotiateHandler;
 
 impl Default for NegotiateHandler {

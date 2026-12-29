@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from spiffe/spire, Apache-2.0: Copyright The SPIFFE Project & Scytale, Inc
+// Ported in part from spiffe/go-spiffe, Apache-2.0: Copyright the authors of spiffe/go-spiffe
 // NOTICE: upstream is spiffe/spire (Apache-2.0); algorithm + character set
 // line-ported from spiffe/go-spiffe/v2/spiffeid + pkg/common/idutil/spiffeid.go.
 //

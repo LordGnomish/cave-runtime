@@ -60,6 +60,11 @@ enum Commands {
         #[command(subcommand)]
         cmd: cavectl::user::UserCmd,
     },
+    /// Your own sessions, and who can sign in
+    Auth {
+        #[command(subcommand)]
+        cmd: AuthCmd,
+    },
     /// Feature flag management (Unleash replacement)
     Flags {
         #[command(subcommand)]
@@ -477,6 +482,13 @@ enum FalcoCmd {
     Observability,
     /// Print cave-falco upstream version.
     Version,
+}
+#[derive(Subcommand)]
+enum AuthCmd {
+    /// Show your own sessions
+    Sessions,
+    /// Show everybody who can sign in, as `user list` does
+    Users,
 }
 #[derive(Subcommand)]
 enum FlagsCmd {
@@ -1912,6 +1924,10 @@ async fn run(cli: Cli) -> Result<()> {
 
     match cli.command {
         Commands::User { cmd } => cavectl::user::dispatch(&c, cmd).await,
+        Commands::Auth { cmd } => match cmd {
+            AuthCmd::Sessions => c.get("/api/auth/sessions").await,
+            AuthCmd::Users => c.get("/api/auth/users").await,
+        },
 
         // ── Flags ─────────────────────────────────────────────────────────────
         Commands::Flags { cmd } => match cmd {

@@ -7,11 +7,12 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
-- **282 commands are gone, and 256 are left.** The server has no route for what
+- **280 commands are gone, and 258 are left.** The server has no route for what
   they asked, so each of them ended with 404. Among them are all commands of
   `vault`, `lakehouse`, `flux`, `spark`, `jupyter`, `mlflow`, `identity`,
-  `permission` and `workflows`. `cavectl --help` has what is left. A script that
-  calls one of them gets a usage error now, exit code 2.
+  `permission` and `workflows`, and those of `auth` but for `sessions` and
+  `users`. `cavectl --help` has what is left. A script that calls one of them
+  gets a usage error now, exit code 2.
 - `flags list` and `delete`, `incidents ack`, `slo list` and `budget`, `backup
   list`, `ai-obs costs` and `models`, `mesh policies` and `kamaji tcp-list` ask
   for the routes that the server has.

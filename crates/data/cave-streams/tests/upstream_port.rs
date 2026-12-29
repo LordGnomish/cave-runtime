@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from apache/kafka, Apache-2.0: Copyright 2026 The Apache Software Foundation
 //! Line-by-line ports of upstream Kafka tests, cross-referenced from
 //! `parity.manifest.toml`'s `[[upstream_test]]` block.
 //!

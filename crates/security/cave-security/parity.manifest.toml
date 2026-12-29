@@ -21,6 +21,7 @@
 # mapped 22→23, total 33→34, honest_ratio 0.6667→0.6765.
 
 [upstream]
+method = "ported"
 org        = "falcosecurity"
 repo       = "falco"
 version    = "v0.36.0"

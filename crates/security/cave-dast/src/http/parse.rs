@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from zaproxy/zaproxy/org.parosproxy, ClArtistic: Copyright (C) 2003-2006 Chinotec Technologies Company
 // Source: parosproxy/paros/network/HttpRequestHeader.java
 //         parosproxy/paros/network/HttpResponseHeader.java
 //

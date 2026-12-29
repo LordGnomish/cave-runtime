@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright 2026 Cave Runtime contributors
+#
+# No dependencies: what is decided here is meant to be proved
+# (ADR-RUNTIME-RATTLE-001).
+
+[package]
+name = "cave-rights"
+description = "Who may do what in Cave Runtime: the rules of roles, the roles of the platform and the tables of routes, as functions without state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+
+[dependencies]

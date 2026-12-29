@@ -357,7 +357,7 @@ impl CharterV2Gate {
     /// then layers the TDD analyzer over it:
     ///
     ///   1. invoke [`crate::tdd::analyze_tdd_compliance`] against
-    ///      `base_ref..branch_ref` using the supplied [`GitInspector`];
+    ///      `base_ref..branch_ref` using the supplied `GitInspector`;
     ///   2. populate [`VerifyResult::tdd_compliance`];
     ///   3. if TDD compliance is *not* a pass, flip `overall_pass` to
     ///      false and append a note.

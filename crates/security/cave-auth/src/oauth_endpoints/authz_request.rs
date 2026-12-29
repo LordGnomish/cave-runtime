@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: keycloak/keycloak@v22.0.0 services/.../oidc/endpoints/AuthorizationEndpoint.java
 //
 //! OAuth/OIDC authorization request — parsed parameters + validation
@@ -16,7 +17,7 @@
 //!    becomes mandatory (OIDC Core §3.2.2.10 / §3.3.2.11).
 //! 5. PKCE: `code_challenge_method` defaults to `plain`; when present
 //!    `code_challenge` must be 43..=128 chars from the unreserved set. A
-//!    public client has to send one ([`require_challenge`]).
+//!    public client has to send one (`require_challenge`).
 //! 6. `max_age`, `prompt`, `login_hint` are surfaced as parsed fields but
 //!    only `prompt=none` short-circuits (returns `login_required`).
 

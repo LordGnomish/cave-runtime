@@ -6,6 +6,7 @@
 # and federated operations across registered clusters.
 
 [upstream]
+method = "reimplemented"
 org     = "kubernetes-sigs"
 repo    = "cluster-api"
 version = "v1.6.0"
@@ -20,9 +21,9 @@ url     = "https://github.com/kubernetes-sigs/cluster-api"
 # Reclassified out-of-scope upstream Cluster API v1.6.0 surface to [[skipped]]
 # per ADR-RUNTIME-PARITY-100-PCT-001 §5.
 #
-# Mapped: 31 items (83 until 2026-12-24; 52 are unmapped now, each with its reason)
+# Mapped: 31 items (76 until 2026-12-28 with 32 names of tests that Cluster API does
+# not have, and 83 until 2026-12-24; 20 are unmapped now, each with its reason)
 #   11 [[files]], 12 [[functions]], 8 [[surfaces]]
-#   The 32 [[tests]] were in files that nobody compiled.
 #
 # Partial (1): portal_ui scaffold (status="scaffold", 75 LOC rendered pages)
 #
@@ -30,9 +31,8 @@ url     = "https://github.com/kubernetes-sigs/cluster-api"
 #   1. clusterctl CLI binary       → cli-replaced (cavectl cluster cmd)
 #   2. Provider infra plugins      → sub-component (AWS/Azure/GCP bootstrap providers
 #                                    are separate repos, handled by cave-infra bridge)
-#   3. ClusterClass topology engine→ parallel-track (cave-cluster upgrade.rs covers
-#                                    rolling-upgrade reconciliation; full ClusterClass
-#                                    topology rendering is a separate Phase 2 track)
+#   3. ClusterClass topology engine→ parallel-track (topology rendering is a separate
+#                                    Phase 2 track)
 #   4. MachineHealthCheck ctrl     → sub-component (delegated to cave-net health-probe
 #                                    sidecar per ADR-RUNTIME-STACK-001)
 #   5. ClusterCacheTracker         → architecturally-superseded (cave-net multicluster
@@ -43,19 +43,19 @@ url     = "https://github.com/kubernetes-sigs/cluster-api"
 #                                    cave-runtime responsibility, not per-crate)
 #   8. IPAM provider interface     → sub-component (delegated to cave-net IPAM module)
 #
-# fill_ratio = (31 + 1 + 8) / 92 = 0.4348
-# honest_ratio = 31 / 92 = 0.3370 (real port baseline, not inflated)
+# fill_ratio = (31 + 1 + 8) / 60 = 0.6667
+# honest_ratio = 31 / 60 = 0.5167 (real port baseline, not inflated)
 mapped_count   = 31
 partial_count  = 1
 skipped_count  = 8
-unmapped_count = 52
-total          = 92
-fill_ratio     = 0.4348   # (mapped + partial + skipped) / total = 40/92
-honest_ratio   = 0.337   # mapped / total = 31/92
-adr_justified_ratio = 0.4348
+unmapped_count = 20
+total          = 60
+fill_ratio     = 0.6667   # (mapped + partial + skipped) / total = 40/60
+honest_ratio   = 0.5167   # mapped / total = 31/60
+adr_justified_ratio = 0.6667
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source = "manifest"
-last_audit  = "2026-12-24"
+last_audit  = "2026-12-28"
 infra_only  = false
 [module]
 name        = "cave-cluster"
@@ -244,134 +244,6 @@ file          = "src/version.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
 
-[[unmapped]]
-upstream_test = "TestAddLogAndList"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestCompleteJobFailure"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestCompleteJobSuccess"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestCompleteNodeProgress"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestCreateJobRunning"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestCreatePlan"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestDeregister"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestDrainNode"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestFederatedOpSubmit"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestGetByName"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestListConnectedOnly"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestListForTenant"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestNextBatchMaxUnavailable"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestPauseAndResume"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestProvisionDuplicateFails"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestProvisionNamespace"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestQuotaExceeded"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestQuotaNotExceeded"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestRegisterCluster"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestStartMovesToInProgress"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestTerminateAlreadyTerminated"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestTerminateNamespace"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestUpdateQuota"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestUpdateStatus"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestUpgradeCompletes"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestInstallCommandKubeadm"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestIsControlPlaneFalse"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestIsControlPlaneTrue"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestIsSchedulableNotReady"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestIsSchedulableTaint"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestIsSchedulableReady"
-reason = "the file was compiled by nobody and is gone"
-
-[[unmapped]]
-upstream_test = "TestNodeCreationDefaults"
-reason = "the file was compiled by nobody and is gone"
-
 # ── Surface mappings ─────────────────────────────────────────────────────────
 
 [[surfaces]]
@@ -440,7 +312,7 @@ reason    = "sub-component — AWS/Azure/GCP/vSphere bootstrap providers live in
 
 [[skipped]]
 upstream  = "exp/topology/desiredstate_clusterclass.go"
-reason    = "parallel-track — ClusterClass topology rendering engine is Phase 2; current upgrade.rs covers rolling-upgrade reconciliation for the common case; ADR-RUNTIME-PARITY-100-PCT-001 §5"
+reason    = "parallel-track — ClusterClass topology rendering engine is Phase 2; ADR-RUNTIME-PARITY-100-PCT-001 §5"
 
 [[skipped]]
 upstream  = "internal/controllers/machinehealthcheck/**"

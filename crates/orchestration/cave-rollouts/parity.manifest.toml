@@ -3,6 +3,7 @@
 # Charter v2 close-out 2026-05-24.
 
 [upstream]
+method = "reimplemented"
 org        = "argoproj"
 repo       = "argo-rollouts"
 version    = "v1.9.0"

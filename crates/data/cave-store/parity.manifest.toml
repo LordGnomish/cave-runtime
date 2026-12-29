@@ -8,6 +8,7 @@
 # is a secondary target tracked under the same crate.
 
 [upstream]
+method = "reimplemented"
 org         = "minio"
 repo        = "minio"
 version     = "RELEASE.2025-04-22T22-12-26Z"

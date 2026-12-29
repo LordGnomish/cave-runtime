@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: keycloak/keycloak@v22.0.0 saml-core/src/main/java/org/keycloak/saml/processing/core/util/XMLSignatureUtil.java
 //
 // XMLDSig ECDSA signing for SAML 2.0 — phase-A2 extension over the
@@ -173,7 +174,7 @@ impl EcdsaSigningKey {
         }
     }
 
-    /// Inverse of [`to_pkcs8_pem`]. Detects the curve by trying each
+    /// Inverse of `to_pkcs8_pem`. Detects the curve by trying each
     /// in turn (P-256 first, then P-384, then P-521) — the PKCS#8
     /// `AlgorithmIdentifier` carries the curve OID so non-matching
     /// curves fast-fail.

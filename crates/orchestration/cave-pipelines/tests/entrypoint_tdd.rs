@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from tektoncd/pipeline, Apache-2.0: Copyright The Tekton Authors
 //! Strict-TDD RED for the Tekton entrypoint step-ordering port.
 //!
 //! Ports the pure step-sequencing algorithm from

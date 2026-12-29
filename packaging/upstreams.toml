@@ -8,7 +8,10 @@
 # license    the SPDX name, for the version that the manifest names. "AGPL-3.0"
 #            and the like: whether later versions are allowed was not looked up.
 # copyright  as the project writes it itself, in its files, LICENSE or NOTICE.
-#            Without one, nobody has looked it up yet.
+#            Without one, its package has none, or nobody has looked yet.
+#
+# A part of a project that has another licence stands below the project, with the
+# name of the part behind it.
 
 ["apache/arrow-rs"]
 license = "Apache-2.0"
@@ -46,6 +49,7 @@ copyright = "Copyright 2019-2020 Aqua Security Software Ltd."
 
 ["aquasecurity/trivy-db"]
 license = "Apache-2.0"
+copyright = "Copyright 2019-2020 Aqua Security Software Ltd."
 
 ["argoproj/argo-cd"]
 license = "Apache-2.0"
@@ -59,9 +63,11 @@ license = "Apache-2.0"
 
 ["backstage/backstage"]
 license = "Apache-2.0"
+copyright = "Copyright 2020 The Backstage Authors"
 
 ["BerriAI/litellm"]
 license = "MIT"
+copyright = "Copyright (c) 2023 Berri AI"
 
 ["bitnami-labs/sealed-secrets"]
 license = "Apache-2.0"
@@ -81,8 +87,20 @@ license = "Apache-2.0"
 license = "Apache-2.0"
 copyright = "Copyright Authors of Cilium"
 
+# The folder bpf of Cilium is under GPL-2.0-only or BSD-2-Clause. The second goes
+# together with the licence of this repository.
+["cilium/cilium/bpf"]
+license = "BSD-2-Clause"
+copyright = "Copyright Authors of Cilium; Copyright (C) 2006 Bob Jenkins; Copyright (C) 2006-2020 Authors of the Linux kernel"
+
+# The library that Cilium loads its programs with.
+["cilium/ebpf"]
+license = "MIT"
+copyright = "Copyright (c) 2017 Nathan Sweet; Copyright (c) 2018, 2019 Cloudflare; Copyright (c) 2019 Authors of Cilium"
+
 ["cilium/tetragon"]
 license = "Apache-2.0"
+copyright = "Copyright Authors of Tetragon"
 
 ["clastix/kamaji"]
 license = "Apache-2.0"
@@ -90,6 +108,7 @@ copyright = "Copyright Clastix Labs"
 
 ["cloudnative-pg/cloudnative-pg"]
 license = "Apache-2.0"
+copyright = "Copyright The CloudNativePG Contributors"
 
 ["containerd/containerd"]
 license = "Apache-2.0"
@@ -105,18 +124,21 @@ copyright = "Copyright 2016 The Crossplane Authors"
 
 ["danny-avila/LibreChat"]
 license = "MIT"
+copyright = "Copyright (c) 2024 LibreChat"
 
 ["debezium/debezium-server"]
 license = "Apache-2.0"
 
 ["DefectDojo/django-DefectDojo"]
 license = "BSD-3-Clause"
+copyright = "Copyright (c) 2015, DefectDojo Maintainers, All rights reserved"
 
 ["delta-io/delta-rs"]
 license = "Apache-2.0"
 
 ["DependencyTrack/dependency-track"]
 license = "Apache-2.0"
+copyright = "Copyright (c) OWASP Foundation. All Rights Reserved."
 
 ["distribution/distribution"]
 license = "Apache-2.0"
@@ -130,15 +152,19 @@ license = "Apache-2.0"
 
 ["falcosecurity/falco"]
 license = "Apache-2.0"
+copyright = "Copyright (C) The Falco Authors"
 
 ["falcosecurity/plugins"]
 license = "Apache-2.0"
+copyright = "Copyright (C) The Falco Authors"
 
 ["FerretDB/FerretDB"]
 license = "Apache-2.0"
+copyright = "Copyright 2021 FerretDB Inc."
 
 ["firecracker-microvm/firecracker"]
 license = "Apache-2.0"
+copyright = "Copyright 2017-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. Portions Copyright 2017 The Chromium OS Authors. All rights reserved."
 
 ["frappe/erpnext"]
 license = "GPL-3.0"
@@ -153,9 +179,11 @@ copyright = "Copyright Project Harbor Authors"
 
 ["google/gvisor"]
 license = "Apache-2.0"
+copyright = "Copyright The gVisor Authors"
 
 ["grafana/grafana"]
 license = "AGPL-3.0"
+copyright = "Copyright Grafana Labs"
 
 ["grafana/loki"]
 license = "AGPL-3.0"
@@ -174,6 +202,10 @@ copyright = "Copyright Gravitational, Inc."
 license = "Apache-2.0"
 copyright = "Copyright © The Gravitee team"
 
+["Grunny/zap-cli"]
+license = "MIT"
+copyright = "Copyright (c) 2015-2018 Daniel Grunwell"
+
 ["hashicorp/terraform"]
 license = "BUSL-1.1"
 
@@ -187,6 +219,7 @@ copyright = "Copyright 2015-2019 The Jaeger Project Authors"
 
 ["kata-containers/kata-containers"]
 license = "Apache-2.0"
+copyright = "Copyright (c) Intel Corporation; Copyright (c) HyperHQ Inc."
 
 ["kedacore/keda"]
 license = "Apache-2.0"
@@ -196,12 +229,17 @@ copyright = "Copyright 2020 The KEDA Authors"
 license = "Apache-2.0"
 copyright = "Copyright Red Hat, Inc. and/or its affiliates"
 
+["knative/eventing"]
+license = "Apache-2.0"
+copyright = "Copyright The Knative Authors"
+
 ["knative/serving"]
 license = "Apache-2.0"
 copyright = "Copyright The Knative Authors"
 
 ["Kong/kong"]
 license = "Apache-2.0"
+copyright = "Copyright 2016-2026 Kong Inc."
 
 ["kubernetes-sigs/cluster-api"]
 license = "Apache-2.0"
@@ -210,19 +248,21 @@ license = "Apache-2.0"
 license = "Apache-2.0"
 copyright = "Copyright The Kubernetes Authors"
 
-["kubernetes/kubernetes"]
+["kubernetes-sigs/structured-merge-diff"]
 license = "Apache-2.0"
 copyright = "Copyright The Kubernetes Authors"
 
-["kubernetes-sigs/structured-merge-diff"]
+["kubernetes/kubernetes"]
 license = "Apache-2.0"
 copyright = "Copyright The Kubernetes Authors"
 
 ["kubescape/kubescape"]
 license = "Apache-2.0"
+copyright = "Copyright 2021-2025, the Kubescape Authors. All rights reserved."
 
 ["kubevirt/kubevirt"]
 license = "Apache-2.0"
+copyright = "Copyright The KubeVirt Authors"
 
 ["kyverno/kyverno"]
 license = "Apache-2.0"
@@ -237,12 +277,16 @@ copyright = "Copyright (c) 2021 Louis Lam"
 
 ["makeplane/plane"]
 license = "AGPL-3.0"
+copyright = "Copyright (c) 2023-present Plane Software, Inc. and contributors"
 
+# GPL-2.0 until 6.2, https://manual.manticoresearch.com/manticore-6-3-0/Changelog
 ["manticoresoftware/manticoresearch"]
-license = "GPL-2.0"
+license = "GPL-3.0-or-later"
+copyright = "Copyright (c) 2017-2026, Manticore Software LTD; Copyright (c) 2001-2016, Andrew Aksyonoff; Copyright (c) 2008-2016, Sphinx Technologies Inc"
 
 ["microsoft/presidio"]
 license = "MIT"
+copyright = "Copyright (c) Microsoft Corporation. All rights reserved."
 
 ["miekg/dns"]
 license = "BSD-3-Clause"
@@ -269,6 +313,7 @@ copyright = "Copyright 2018-2020 The Gatekeeper Authors"
 
 ["open-policy-agent/opa"]
 license = "Apache-2.0"
+copyright = "Copyright The OPA Authors"
 
 ["openbao/openbao"]
 license = "MPL-2.0"
@@ -277,8 +322,13 @@ copyright = "Copyright (c) HashiCorp, Inc.; Copyright (c) OpenBao a Series of LF
 ["opencontainers/runc"]
 license = "Apache-2.0"
 
+["opencontainers/runtime-spec"]
+license = "Apache-2.0"
+copyright = "Copyright 2015 The Linux Foundation"
+
 ["opencost/opencost"]
 license = "Apache-2.0"
+copyright = "Copyright 2022-2025 Cloud Native Computing Foundation"
 
 ["pgbouncer/pgbouncer"]
 license = "ISC"
@@ -298,6 +348,10 @@ copyright = "Copyright 2012-2015 The Prometheus Authors"
 license = "GPL-2.0-or-later"
 copyright = "Copyright © 2014 Pulp Project developers"
 
+["redis/redis"]
+license = "BSD-3-Clause"
+copyright = "Copyright (c) 2006-2020, Salvatore Sanfilippo"
+
 ["sigstore/cosign"]
 license = "Apache-2.0"
 copyright = "Copyright The Sigstore Authors"
@@ -309,14 +363,15 @@ license = "Apache-2.0"
 license = "Apache-2.0"
 copyright = "Copyright 2020 Smallstep Labs, Inc."
 
-["redis/redis"]
-license = "BSD-3-Clause"
-
 ["SonarSource/sonarqube"]
 license = "LGPL-3.0"
 
 ["sonatype/nexus-public"]
 license = "EPL-1.0"
+copyright = "Copyright (c) 2008-present Sonatype, Inc."
+
+["spiffe/go-spiffe"]
+license = "Apache-2.0"
 
 ["spiffe/spire"]
 license = "Apache-2.0"
@@ -331,6 +386,7 @@ license = "AGPL-3.0"
 
 ["twentyhq/twenty"]
 license = "AGPL-3.0"
+copyright = "Copyright (c) 2023-present Twenty.com, PBC"
 
 ["twisted/towncrier"]
 license = "MIT"
@@ -338,16 +394,32 @@ copyright = "Copyright (c) 2015, Amber Brown and the towncrier contributors"
 
 ["Unleash/unleash"]
 license = "Apache-2.0"
+copyright = "Copyright 2020 Bricks Software AS"
 
 ["valkey-io/valkey"]
 license = "BSD-3-Clause"
+copyright = "Copyright (c) 2024-present, Valkey contributors; Copyright (c) 2006-2020, Redis Ltd."
 
 ["vmware-tanzu/velero"]
 license = "Apache-2.0"
 copyright = "Copyright The Velero Contributors"
 
+["webauthn4j/webauthn4j"]
+license = "Apache-2.0"
+copyright = "Copyright 2002-2019 the original author or authors"
+
+["zaproxy/zap-extensions"]
+license = "Apache-2.0"
+copyright = "Copyright The ZAP Development Team"
+
 ["zaproxy/zaproxy"]
 license = "Apache-2.0"
+copyright = "Copyright The ZAP Development Team"
+
+# ZAP began as Paros Proxy. The files in org.parosproxy keep its licence.
+["zaproxy/zaproxy/org.parosproxy"]
+license = "ClArtistic"
+copyright = "Copyright (C) 2003-2006 Chinotec Technologies Company"
 
 ["zed-industries/zed"]
 license = "GPL-3.0"

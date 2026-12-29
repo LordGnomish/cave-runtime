@@ -1,5 +1,10 @@
 # CAVE Platform Runbook §05 — Networking and Ingress
 
+> **This is the plan of a platform and not what `cave-runtime` does today.**
+> Commands, components and automatic repairs in it are goals, unless a section
+> says that it was tried. [What runs today](../../README.md#what-runs-today)
+> has the parts that the program starts.
+
 ## Executive Summary
 
 The CAVE Platform implements a **three-layer networking model** with strict separation of concerns and zero architectural overlap. Each layer is owned by a distinct technology, solves a unique problem, and operates at a different protocol boundary:

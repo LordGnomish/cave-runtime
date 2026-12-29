@@ -36,11 +36,6 @@
 #   - Gravitee Governance (governance.rs — OpenAPI lint rules)
 #   - Gravitee Analytics (analytics.rs)
 #   - Gravitee Debug (debug.rs — request tracing)
-#   - Gravitee API Designer (api_designer.rs)
-#   - Gravitee Flows (flows.rs)
-#   - Gravitee Monetization (monetization.rs)
-#   - Gravitee Marketplace (marketplace.rs)
-#   - Gravitee Protocols (protocols.rs)
 #
 # Out of MVP (skipped — see [[skipped]] / [[scope_cuts]]):
 #   - Kong persistent DB backends (Postgres / Cassandra) — in-memory only
@@ -56,6 +51,7 @@
 #   - Gravitee CLI → cave-cli
 
 [upstream]
+method = "ported"
 org        = "Kong"
 repo       = "kong"
 version    = "3.9.1"

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from redis/redis, BSD-3-Clause: Copyright (c) 2006-2020, Salvatore Sanfilippo
 //! Native TLS listener configuration.
 //!
 //! Ports the configuration + parse half of `src/tls.c`. Upstream's
@@ -22,9 +23,9 @@
 //! The actual TLS handshake / connection accept loop lives in
 //! [`crate::server`]; this module is the configuration surface only.
 
-use rustls_pemfile::{certs, ec_private_keys, pkcs8_private_keys, rsa_private_keys};
+use rustls_pki_types::pem::PemObject as _;
+use rustls_pki_types::{CertificateDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer};
 use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
@@ -183,8 +184,7 @@ impl TlsLoadedMaterial {
 
 pub fn load_cert_chain(path: &Path) -> Result<Vec<Vec<u8>>, TlsConfigError> {
     let f = File::open(path)?;
-    let mut rdr = BufReader::new(f);
-    let chain: Vec<_> = certs(&mut rdr)
+    let chain: Vec<_> = CertificateDer::pem_reader_iter(f)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| TlsConfigError::MalformedCert(path.to_owned()))?;
     if chain.is_empty() {
@@ -195,24 +195,24 @@ pub fn load_cert_chain(path: &Path) -> Result<Vec<Vec<u8>>, TlsConfigError> {
 
 pub fn load_private_key(path: &Path) -> Result<Vec<u8>, TlsConfigError> {
     // Try PKCS#8 first (rustls preferred), fall back to PKCS#1 RSA,
-    // then SEC1 EC. Match the order rustls-pemfile docs suggest.
+    // then SEC1 EC.
     let key_bytes = std::fs::read(path)?;
 
-    if let Some(k) = pkcs8_private_keys(&mut key_bytes.as_slice())
+    if let Some(k) = PrivatePkcs8KeyDer::pem_slice_iter(&key_bytes)
         .next()
         .transpose()
         .map_err(|_| TlsConfigError::MalformedKey(path.to_owned()))?
     {
         return Ok(k.secret_pkcs8_der().to_vec());
     }
-    if let Some(k) = rsa_private_keys(&mut key_bytes.as_slice())
+    if let Some(k) = PrivatePkcs1KeyDer::pem_slice_iter(&key_bytes)
         .next()
         .transpose()
         .map_err(|_| TlsConfigError::MalformedKey(path.to_owned()))?
     {
         return Ok(k.secret_pkcs1_der().to_vec());
     }
-    if let Some(k) = ec_private_keys(&mut key_bytes.as_slice())
+    if let Some(k) = PrivateSec1KeyDer::pem_slice_iter(&key_bytes)
         .next()
         .transpose()
         .map_err(|_| TlsConfigError::MalformedKey(path.to_owned()))?

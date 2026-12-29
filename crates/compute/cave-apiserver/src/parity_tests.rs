@@ -2,8 +2,8 @@
 // Copyright 2026 Cave Runtime contributors
 //! Parity-named tests mirroring upstream Kubernetes Go test_io.
 //!
-//! Each `fn test_*` here corresponds 1:1 to a `[[tests]]` entry in
-//! `parity.manifest.toml`. Bodies exercise the same behaviour the
+//! These are tests of ours; `[[tests]]` in `parity.manifest.toml` names those that
+//! have a counterpart of that name in the upstream. Bodies exercise the same behaviour the
 //! corresponding `Test*` in kubernetes/kubernetes verifies — resource
 //! CRUD against the in-memory store, namespace scoping, duplicate
 //! rejection. Tests live under `src/` so the parity calculator (which

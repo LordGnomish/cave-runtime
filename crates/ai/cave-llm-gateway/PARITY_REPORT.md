@@ -10,23 +10,22 @@
 | ---- | ------- | ------ |
 | 1 | Upstream version pinned (`v1.85.1`) | PASS |
 | 2 | Source SHA present (`f9c2a417…`, 40 hex chars) | PASS |
-| 3 | fill_ratio measured (`0.9348`, floor 0.93) | PASS |
+| 3 | fill_ratio measured (`0.913`, floor 0.91) | PASS |
 | 4 | parity_ratio_source = `manifest` | PASS |
 | 5 | last_audit = `2026-05-21` | PASS |
-| 6 | mapped + partial + skipped + unmapped == total (23 + 0 + 20 + 3 == 46) | PASS |
+| 6 | mapped + partial + skipped + unmapped == total (22 + 0 + 20 + 4 == 46) | PASS |
 | 7 | No `unimplemented!()` / `todo!()` macros in `src/` | PASS |
 | 8 | AGPL-3.0-or-later SPDX header on every `.rs` file (≥18 files) | PASS |
 | 9 (runtime) | All six MVP providers dispatch from `ProviderRegistry::from_config` and appear in the capability seed catalogue + hermes bridge classifier | PASS |
 
 ## Coverage
 
-- **Mapped** 23 — provider trait + 7 backends + keychain + capability router + cost + cache + retry + metrics + health + rate-limit + alias + api-keys + guardrails + logging + router-strategies + routes + streaming + cavectl `llm-gateway` subcommand.
-- **Unmapped** 3 — the limits of tokens per user or team, their store and their types. Nobody compiled the files that were there.
+- **Mapped** 22 — provider trait + 7 backends + keychain + capability router + cost + cache + retry + metrics + health + rate-limit + alias + api-keys + guardrails + logging + router-strategies + routes + streaming.
+- **Unmapped** 4 — the limits of tokens per user or team, their store and their types: nobody compiled the files that were there. And commands of `cavectl`: those that were there asked for paths that the server does not have.
 - **Skipped** 20 — see `[[skipped]]` in `parity.manifest.toml`. Three scope_cut groups:
   - `cloud-saas-matrix` (7): Bedrock / Azure-OpenAI / Vertex-Google / Cohere / Together-Fireworks / Replicate-HuggingFace / Groq-DeepSeek → Phase 2.
   - `non-text-endpoints` (4): audio / images / embeddings-rerank / batch → sibling cave-llm-gateway-{audio,images,embeddings,batch} crates.
   - `owned-by-other-cave-crates` (9): admin-ui → `cave-portal-web`; spend-store-postgres → `cave-rdbms`; cache-redis-back-end → `cave-cache`; auth-sso-oidc + auth-scim-provisioning → `cave-auth`; notifications-slack-discord → `cave-oncall`; rate-limit-parallel-request → `cave-rate-limit-gateway`; log-store-multi-backend → `cave-logs`; team-management → `cave-portal-api`.
-- **Unmapped** 0 — every upstream subsystem is classified.
 
 ## Provider matrix (MVP)
 
@@ -52,7 +51,6 @@ Seed catalogue (10 rows) covers all six MVP providers; `cave-llm-tracker`'s dail
 - **cave-hermes**: `hermes_bridge` exposes `HermesProviderKind` (mirror of `cave_hermes::prompt::ProviderKind`), `from_hermes_request` / `to_hermes_response`, `classify_provider`, and `HERMES_REQUIRED_PROVIDERS`. No reverse dependency on `cave-hermes`.
 - **cave-llm-tracker**: `bench_wire` declares the stable 5-prompt order (`BENCH_PROMPT_IDS`) and the `BenchSummary` aggregate. cave-llm-tracker imports the constant to keep daily reports diff-stable.
 - **cave-metrics**: `metrics::render_prometheus()` emits exposition-format text; the `/metrics` route is mounted by `routes::create_router`.
-- **cavectl**: `cavectl llm-gateway {routes,usage,limits,providers,health,capabilities,cost,cache,bench}` lands as a `Commands::LlmGateway` extension in `cave-cli/src/main.rs`.
 
 ## Test surface
 

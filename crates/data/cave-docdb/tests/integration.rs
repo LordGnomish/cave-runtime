@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! cave-docdb integration tests.
 //!
-//! Upstream parity reference: MongoDB community `jstests/core` (CRUD, query
+//! Upstream parity reference: the manual of MongoDB (CRUD, query
 //! operators, projection, $set/$inc/$push, indexes) and the BSON spec
 //! (bsonspec.org). All tests run against the in-memory engine — no mongod
 //! required.

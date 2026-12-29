@@ -20,6 +20,7 @@
 #     + cavectl metrics subcommands + observability dashboards.
 
 [upstream]
+method = "ported"
 org     = "prometheus"
 repo    = "prometheus"
 version = "v3.3.0"
@@ -337,22 +338,22 @@ local_test    = "parity_multitenant_federation_relabel_external_only_label"
 [[surfaces]]
 kind          = "http"
 upstream_path = "/api/v1/query"
-local_path    = "/api/v1/metrics/query"
+local_path    = "/api/v1/query"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/api/v1/alerts"
-local_path    = "/api/v1/metrics/alerts"
+local_path    = "/api/v1/alerts"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/api/v1/rules"
-local_path    = "/api/v1/metrics/rules"
+local_path    = "/api/v1/rules"
 
 [[surfaces]]
 kind          = "http"
 upstream_path = "/api/v1/targets"
-local_path    = "/api/v1/metrics/targets"
+local_path    = "/api/v1/targets"
 
 [portal_ui]
 upstream_ui  = "Prometheus expr browser"

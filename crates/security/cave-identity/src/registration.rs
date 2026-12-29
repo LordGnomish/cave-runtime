@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from spiffe/spire, Apache-2.0: Copyright The SPIFFE Project & Scytale, Inc
 // NOTICE: upstream is spiffe/spire (Apache-2.0). RegistrationEntry CRUD shape
 // + selector matching line-ported from pkg/server/datastore/sqlstore +
 // pkg/server/api/entry/v1.
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// In-memory registration store — a placeholder for the sqlite-backed
-/// [`crate::store::SqliteEntryStore`].
+/// `crate::store::SqliteEntryStore`.
 #[derive(Default)]
 pub struct InMemoryEntryStore {
     inner: Arc<DashMap<String, RegistrationEntry>>,

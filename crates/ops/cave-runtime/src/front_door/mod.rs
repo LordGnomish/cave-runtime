@@ -341,7 +341,7 @@ async fn let_in(
     }
     if let Some(claims) = claims {
         *by = Some(claims.sub.clone());
-        if let Some(tenant) = bound_to(&claims) {
+        if let Some(tenant) = bound_to(&claims, access) {
             let Ok(tenant) = HeaderValue::from_str(tenant) else {
                 return no_tenant();
             };

@@ -1,5 +1,10 @@
 # CAVE Platform Runbook §03 — cave-ctl CLI and MCP Server
 
+> **This is the plan of a platform and not what `cave-runtime` does today.**
+> Commands, components and automatic repairs in it are goals, unless a section
+> says that it was tried. [What runs today](../../README.md#what-runs-today)
+> has the parts that the program starts.
+
 **Document Version:** 1.0
 **Last Updated:** 2026-03-08
 **Status:** Authoritative

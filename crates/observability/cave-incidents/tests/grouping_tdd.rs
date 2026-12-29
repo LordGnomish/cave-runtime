@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from grafana/oncall, AGPL-3.0: Copyright the authors of grafana/oncall
 //! Strict-TDD RED test for the alert grouping / deduplication engine.
 //!
 //! Line-ports the incident-side grouping algorithm from grafana/oncall v1.10.0:

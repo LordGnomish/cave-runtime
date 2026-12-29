@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from opencontainers/runtime-spec, Apache-2.0: Copyright 2015 The Linux Foundation
 // NOTICE: line-ported types adapted from
 // opencontainers/runtime-spec/specs-go/config.go (Apache-2.0).
 //! OCI runtime spec — `runtime-spec/specs-go/config.go` port.

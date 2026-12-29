@@ -4,6 +4,7 @@
 # ADR-justified 8 sibling/out-of-scope cuts.
 
 [upstream]
+method = "reimplemented"
 org        = "apache"
 repo       = "incubator-devlake"
 version    = "v0.21.1"

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from aquasecurity/trivy-db, Apache-2.0: Copyright 2019-2020 Aqua Security Software Ltd.
 // Source: aquasecurity/trivy-db@2034dd8 pkg/utils/utils.go
 //! Failing tests for go-module pseudo-version normalisation.
 //!
@@ -11,7 +12,7 @@
 
 use cave_scan_db::go_pseudo::{is_pseudo_version, normalize_pseudo_version, pseudo_version_cmp};
 use cave_scan_db::matcher::match_purl_go;
-use cave_scan_db::{Advisory, OsAdvisoryDb, Severity, SledStore, VulnDb, Vulnerability};
+use cave_scan_db::{Advisory, OsAdvisoryDb, Severity, SqliteStore, VulnDb, Vulnerability};
 
 // ── is_pseudo_version ─────────────────────────────────────────────────────────
 
@@ -94,7 +95,7 @@ fn pseudo_version_cmp_mixed_pseudo_and_regular() {
 
 // ── match_purl_go: end-to-end ─────────────────────────────────────────────────
 
-fn put_vuln(s: &SledStore, id: &str) {
+fn put_vuln(s: &SqliteStore, id: &str) {
     s.put_vuln(&Vulnerability {
         id: id.into(),
         title: "t".into(),
@@ -109,7 +110,7 @@ fn put_vuln(s: &SledStore, id: &str) {
     .unwrap();
 }
 
-fn put_go_advisory(s: &SledStore, vuln_id: &str, pkg: &str, fixed: &str) {
+fn put_go_advisory(s: &SqliteStore, vuln_id: &str, pkg: &str, fixed: &str) {
     s.put_advisory(&Advisory {
         vulnerability_id: vuln_id.into(),
         package_name: pkg.into(),
@@ -126,7 +127,7 @@ fn put_go_advisory(s: &SledStore, vuln_id: &str, pkg: &str, fixed: &str) {
 fn match_purl_go_pseudo_version_vulnerable() {
     // A package at pseudo-version 20210101 has a fixed_version of a real tag
     // 1.0.0.  The pseudo-version pre-dates that tag, so it IS vulnerable.
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     put_vuln(&s, "GHSA-go-1");
     put_go_advisory(&s, "GHSA-go-1", "github.com/foo/bar", "1.0.0");
 
@@ -138,7 +139,7 @@ fn match_purl_go_pseudo_version_vulnerable() {
 #[test]
 fn match_purl_go_real_version_patched() {
     // A package at patched real version 1.0.0 should NOT be vulnerable.
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     put_vuln(&s, "GHSA-go-2");
     put_go_advisory(&s, "GHSA-go-2", "github.com/foo/bar", "1.0.0");
 
@@ -151,7 +152,7 @@ fn match_purl_go_real_version_patched() {
 fn match_purl_go_newer_pseudo_version_patched() {
     // A pseudo-version that is chronologically AFTER a pseudo fixed_version
     // is NOT vulnerable.
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     put_vuln(&s, "GHSA-go-3");
     put_go_advisory(
         &s,
@@ -170,7 +171,7 @@ fn match_purl_go_newer_pseudo_version_patched() {
 
 #[test]
 fn match_purl_go_older_pseudo_version_than_fixed_pseudo_vulnerable() {
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     put_vuln(&s, "GHSA-go-4");
     put_go_advisory(
         &s,

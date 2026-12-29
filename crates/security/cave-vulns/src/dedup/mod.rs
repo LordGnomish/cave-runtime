@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from DefectDojo/django-DefectDojo, BSD-3-Clause: Copyright (c) 2015, DefectDojo Maintainers, All rights reserved
 //! Deduplication — DefectDojo's four strategies.
 //!
 //! Source: DefectDojo/django-DefectDojo@6eab8738

@@ -17,6 +17,7 @@
 #   honest_ratio = 13 / 20 = 0.65  (all 13 mapped are genuinely implemented)
 
 [upstream]
+method = "reimplemented"
 org     = "open-policy-agent"
 repo    = "gatekeeper"
 version = "v3.17.1"

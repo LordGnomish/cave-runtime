@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from spiffe/spire, Apache-2.0: Copyright The SPIFFE Project & Scytale, Inc
 // NOTICE: upstream is spiffe/spire (Apache-2.0). Federation flow + endpoint
 // handshake shape line-ported from pkg/server/endpoints/bundle/server.go +
 // pkg/server/bundle/client/client.go.

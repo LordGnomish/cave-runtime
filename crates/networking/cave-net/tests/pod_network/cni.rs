@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! The CNI plugins of an operator, with small plugins that write down how they
 //! are called, and with the real ones where they are installed. The protocol
-//! is that of containernetworking/cni SPEC.md 1.1.0 (tag v1.3.0).
+//! is that of containernetworking/cni SPEC.md 1.1.0 (tag v1.3.1).
 
 use crate::node::{self, ask, node_tests, run, Family, Node};
 use crate::{ids, pod, pod_with_port, start};
@@ -421,9 +421,20 @@ async fn the_real_plugins(node: &Node) {
         node::leave_out("cni::the_real_plugins: left out: bridge, host-local, portmap or iptables is not installed");
         return;
     };
+    // The newest version of the protocol that they and this module speak.
+    let output = std::process::Command::new(bin.join("bridge"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+    let version = if said.contains("1.1.0") {
+        "1.1.0"
+    } else {
+        "1.0.0"
+    };
     let plugins = Plugins::install(node, &[]);
     let list = json!({
-        "cniVersion": "1.0.0",
+        "cniVersion": version,
         "name": "real",
         "plugins": [
             {

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: keycloak/keycloak@v22.0.0 services/src/main/java/org/keycloak/connections/jpa/JpaConnectionProvider.java
 //
 // Port of Keycloak's per-request JPA transaction handle. Keycloak wraps
 // the EntityManager in a `KeycloakTransaction`; we expose the same
 // commit / rollback contract over `Box<dyn Transaction>`.
 
-//! Transaction abstraction shared by every [`PersistenceBackend`].
+//! Transaction abstraction shared by every `PersistenceBackend`.
 
 use async_trait::async_trait;
 

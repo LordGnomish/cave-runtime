@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from spiffe/spire, Apache-2.0: Copyright The SPIFFE Project & Scytale, Inc
 // NOTICE: upstream is spiffe/spire (Apache-2.0); bundle-doc format
 // line-ported from pkg/common/bundleutil/marshal.go +
 // https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Trust_Domain_and_Bundle.md

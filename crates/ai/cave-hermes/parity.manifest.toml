@@ -15,6 +15,7 @@
 # PARITY_REPORT.md §7.
 
 [upstream]
+method = "ported"
 org         = "NousResearch"
 repo        = "hermes-agent"
 version     = "v2026.5.16"

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from kubernetes/kubernetes, Apache-2.0: Copyright The Kubernetes Authors
 //! Eviction manager — node-pressure pod eviction.
 //!
 //! Mirrors `pkg/kubelet/eviction` semantics: soft and hard thresholds against

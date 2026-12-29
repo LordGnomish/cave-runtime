@@ -9,9 +9,10 @@
 #   - Cost ledger + response cache + exponential-backoff retry
 #   - Prometheus-format exposition compatible with cave-metrics scrape
 #   - Aggregate health probe + cave-hermes MultiGateway bridge
-#   - cave-llm-tracker bench wire + cavectl `llm-gateway` subcommand
+#   - cave-llm-tracker bench wire
 
 [upstream]
+method = "reimplemented"
 org      = "BerriAI"
 repo     = "litellm"
 version  = "v1.85.1"
@@ -21,29 +22,22 @@ language = "Python"
 url      = "https://github.com/BerriAI/litellm"
 
 [parity]
-ratio                = 0.9348
-fill_ratio           = 0.9348   # (mapped + partial + skipped) / total = 43/46
-honest_ratio         = 0.5   # (mapped + partial) / total = 23/46
+ratio                = 0.913
+fill_ratio           = 0.913   # (mapped + partial + skipped) / total = 42/46
+honest_ratio         = 0.4783   # (mapped + partial) / total = 22/46
 adr_justified_ratio  = 1.00     # every [[partial]] + [[skipped]] cites one of the 8 standard scope-cut labels from the umbrella ADR
 adr_justification    = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-153"
 parity_ratio_source  = "manifest"
 last_audit           = "2026-12-24"
 source_sha           = "f9c2a417a530a8369aeed96d259992040739c0f0"
 infra_only           = false
-mapped_count         = 23
+mapped_count         = 22
 partial_count        = 0
 skipped_count        = 20
-unmapped_count       = 3
+unmapped_count       = 4
 total                = 46
 
 # adr_justified_ratio breakdown (2026-05-24):
-#   * 3 [[partial]] — Phase-2 scaffold modules (models.rs, store.rs,
-#     budget.rs) declared but not yet wired into lib.rs. Categorised as
-#     parallel-track per the umbrella ADR: per-user/team budgets +
-#     persistent spend store are owned by cave-portal-api + cave-rdbms;
-#     this crate emits the contract via [[mapped]] cost-ledger /
-#     rate-limit / api-key-management and defers persistence wiring to
-#     Phase 2 (cave-llm-gateway-phase-2, see [[skipped]] below).
 #   * 20 [[skipped]] subsystems — cleanly partitioned across three
 #     [[scope_cuts]] groups: cloud-saas-matrix (out-of-launch-scope,
 #     ADR-153 ships Anthropic+OpenAI+Mistral+local for MVP),
@@ -310,14 +304,11 @@ name = "router-strategies"
 [[mapped]]
 name = "streaming-sse"
 
-[[mapped]]
-name = "cavectl-llm-gateway-subcmd"
+# ── Unmapped subsystems (4) ──────────────────────────────────────────────────
 
-# ── Partial subsystems (3) ───────────────────────────────────────────────────
-# Phase-2 scaffolds — declared in src/ but not yet wired into lib.rs.
-# Categorised as parallel-track per ADR-RUNTIME-PARITY-100-PCT-001 §1:
-# per-user/team budget persistence is owned by cave-portal-api +
-# cave-rdbms; this crate emits the in-memory contract only.
+[[unmapped]]
+name  = "cavectl-llm-gateway-subcmd"
+reason = "the commands asked for paths that the server does not have, and are gone"
 
 [[unmapped]]
 name  = "models-domain-types"

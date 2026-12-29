@@ -36,6 +36,7 @@
 #     v1 surface is the contract).
 
 [upstream]
+method = "ported"
 org        = "jaegertracing"
 repo       = "jaeger"
 version    = "v1.52.0"

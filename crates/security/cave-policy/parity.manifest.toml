@@ -14,6 +14,7 @@
 # All three upstreams are Apache-2.0 — line-port is permitted.
 
 [upstream]
+method = "ported"
 org           = "open-policy-agent"
 repo          = "opa"
 version       = "v1.16.2"

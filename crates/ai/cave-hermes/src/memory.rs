@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from NousResearch/hermes-agent, MIT: Copyright (c) 2025 Nous Research
 //! Persistent memory layer.
 //!
 //! Ports `agent/memory_manager.py` + `agent/memory_provider.py`. Two
@@ -12,7 +13,7 @@
 //!
 //! Upstream's MemoryManager has a hard single-provider rule (adding a
 //! second external provider is rejected with a warning). We enforce
-//! the same invariant in the runtime: [`HermesRuntime::memory`] holds
+//! the same invariant in the runtime: `HermesRuntime::memory` holds
 //! exactly one boxed provider.
 //!
 //! Context fencing (sanitising LLM responses that wrap recalled memory

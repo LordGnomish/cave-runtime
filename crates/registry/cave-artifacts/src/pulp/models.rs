@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from pulp/pulpcore, GPL-2.0-or-later: Copyright © 2014 Pulp Project developers
 // Source: pulp/pulpcore@0f991c2fa2bf6c8635e8a2de064ef04dacbbcf4f pulpcore/app/serializers/repository.py
 //! Pulp v3 data models.
 //!
@@ -429,8 +430,10 @@ pub struct PythonPackage {
 #[serde(rename_all = "lowercase")]
 pub enum PythonPackageType {
     Sdist,
-    Bdist_wheel,
-    Bdist_egg,
+    #[serde(rename = "bdist_wheel")]
+    BdistWheel,
+    #[serde(rename = "bdist_egg")]
+    BdistEgg,
 }
 
 /// OCI/Container image.

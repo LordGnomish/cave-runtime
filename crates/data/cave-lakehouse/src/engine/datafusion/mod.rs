@@ -9,7 +9,7 @@
 //!   * `Expr`         — column/literal/binary/aggregate expressions.
 //!   * `ExecutionPlan` — physical operator with `execute(batch)` semantics
 //!                       producing rows. Maps to datafusion-physical-plan.
-//!   * `RecordBatch`  — minimal column-major batch (Vec<Column>).
+//!   * `RecordBatch`  — minimal column-major batch (`Vec<Column>`).
 //!
 //! Primary citation: apache/datafusion v40 datafusion-expr/src/logical_plan/plan.rs
 //! and datafusion-physical-plan/src/{projection,filter,limit,aggregates}.rs.

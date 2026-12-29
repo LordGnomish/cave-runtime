@@ -7,6 +7,9 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- `access::bound_to` takes the access that somebody is let in with.
+- What each role may do is decided in the crate `cave-rights`, whose names
+  `access` passes on.
 - `AuthorizationCodeStore::has_begun` and `begun_by` keep for ten minutes which
   session a code has begun. A realm with `with_users` takes `S256` only. The
   scope of a code is empty when none was asked for.

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from spiffe/spire, Apache-2.0: Copyright The SPIFFE Project & Scytale, Inc
 //! cave-identity — SPIRE v1.15.0 deep-port.
 //!
 //! Workload identity: server + agent + X.509-SVID + JWT-SVID + federation +

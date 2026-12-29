@@ -29,16 +29,5 @@ No key is ever written by this crate.
 
 - Upstream: [BerriAI/litellm](https://github.com/BerriAI/litellm) `v1.85.1`.
 - Source SHA: `f9c2a417a530a8369aeed96d259992040739c0f0`.
-- Parity: `fill_ratio = 1.0` (23 mapped + 3 partial + 20 skipped of 46).
+- Parity: [docs/PARITY_INDEX.md](../../../docs/PARITY_INDEX.md) has the figures.
 - ADR: [`docs/adr/ADR-153_LLM_Gateway_MVP.md`](../../../docs/adr/ADR-153_LLM_Gateway_MVP.md).
-
-## cavectl
-
-```bash
-cavectl llm-gateway providers      # registered providers + models
-cavectl llm-gateway health         # aggregate health probe
-cavectl llm-gateway capabilities   # capability-router seed catalogue
-cavectl llm-gateway cost           # cost ledger snapshot
-cavectl llm-gateway cache          # cache stats
-cavectl llm-gateway bench          # trigger cave-llm-tracker bench run
-```

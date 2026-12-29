@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from pulp/pulpcore, GPL-2.0-or-later: Copyright © 2014 Pulp Project developers
 //
 // Faithful line-port of pulpcore/app/tasks/reclaim_space.py (pulpcore 3.49.0).
 //

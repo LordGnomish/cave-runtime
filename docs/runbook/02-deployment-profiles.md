@@ -1,5 +1,10 @@
 # CAVE Platform Runbook §02 — Deployment Profiles
 
+> **This is the plan of a platform and not what `cave-runtime` does today.**
+> Commands, components and automatic repairs in it are goals, unless a section
+> says that it was tried. [What runs today](../../README.md#what-runs-today)
+> has the parts that the program starts.
+
 **Domain:** caveplatform.dev
 **Platform:** Cloud-Agnostic Virtualized Environment (CAVE) — Integrated Development Platform
 **Version:** 2.0 (March 2026)

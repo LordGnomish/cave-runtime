@@ -2,8 +2,8 @@
 // Copyright 2026 Cave Runtime contributors
 //! Strict anti-regression for cave-apiserver parity.
 //!
-//! Asserts each parity dimension (file / function / test / surface) is 1.000
-//! and `stubs_detected == 0`. This is the K8s-core floor for the dimensions
+//! Asserts that the parity dimensions file, function and surface are 1.000, that
+//! every test the manifest names exists, and `stubs_detected == 0`. This is the K8s-core floor for the dimensions
 //! the calculator tracks file-by-file. To raise the floor, port more upstream
 //! tests / functions and add their entries to `parity.manifest.toml`.
 //!
@@ -33,7 +33,6 @@ fn parity_is_strict_one_zero_zero_zero() {
     let dims = [
         ("file", &report.file_parity),
         ("function", &report.function_parity),
-        ("test", &report.test_parity),
         ("surface", &report.surface_parity),
     ];
     for (name, m) in dims {
@@ -44,6 +43,13 @@ fn parity_is_strict_one_zero_zero_zero() {
             m.total,
         );
     }
+
+    // The manifest names a test only when Kubernetes has one of that name, and it
+    // may be that there is none: then there is no score.
+    assert_eq!(
+        report.test_parity.matched, report.test_parity.total,
+        "every test that the manifest names must exist here",
+    );
 
     assert!(
         report.overall >= 0.85,

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from DefectDojo/django-DefectDojo, BSD-3-Clause: Copyright (c) 2015, DefectDojo Maintainers, All rights reserved
 //! Engagement-scoped queries. DefectDojo's UI/API consistently filters
 //! findings by Product → Engagement → Test scope; this module bundles those
 //! filters into a single `EngagementScope` predicate and a streaming filter

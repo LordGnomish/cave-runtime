@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from aquasecurity/trivy-db, Apache-2.0: Copyright 2019-2020 Aqua Security Software Ltd.
 // Source: aquasecurity/trivy-db@2034dd8 pkg/vulnsrc/nvd/nvd.go
 //! NIST NVD (CVE) feed parser.
 //!
 //! Accepts the upstream NVD JSON 1.1 schema subset — only the fields trivy-db
-//! ingests. Each entry has CVE id, descriptions[en], CVSS v3, references.
+//! ingests. Each entry has CVE id, `descriptions[en]`, CVSS v3, references.
 
 use crate::{Advisory, CvssV3, DbError, Result, Severity, Vulnerability};
 use serde::Deserialize;

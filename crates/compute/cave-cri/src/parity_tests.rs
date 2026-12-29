@@ -2,8 +2,8 @@
 // Copyright 2026 Cave Runtime contributors
 //! Parity-named tests mirroring upstream containerd Go test_io.
 //!
-//! Each `fn test_*` here corresponds 1:1 to a `[[tests]]` entry in
-//! `parity.manifest.toml`. Bodies exercise the corresponding upstream
+//! These are tests of ours; `[[tests]]` in `parity.manifest.toml` names those that
+//! have a counterpart of that name in the upstream. Bodies exercise the corresponding upstream
 //! behaviour at the data-model / store level, avoiding privileged
 //! operations (overlayfs, cgroup mounts, fork/exec) that need root
 //! and a Linux host. Tests live under `src/` so the parity calculator

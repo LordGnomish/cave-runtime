@@ -78,6 +78,15 @@ async fn every_verb_asks_for_a_route_that_the_server_has() {
     );
 }
 
+/// The two verbs of `auth` that the server has a route for.
+#[test]
+fn what_has_worked_is_still_a_command() {
+    for verb in ["sessions", "users"] {
+        let said = Cli::try_parse_from(["cavectl", "auth", verb]);
+        assert!(said.is_ok(), "{verb}");
+    }
+}
+
 #[test]
 fn a_part_in_braces_takes_one_part_and_a_star_the_rest() {
     assert!(takes("/a/{id}/b", "/a/1/b"));

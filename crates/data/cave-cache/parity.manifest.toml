@@ -9,10 +9,10 @@
 # Full Valkey/Redis-equivalent cache server: RESP2/RESP3 wire protocol,
 # all data types (strings, lists, hashes, sets, sorted-sets, streams,
 # hyperloglog, bitmap, geo), pub/sub, ACL, scripting, transactions, expiry,
-# persistence, cluster slots, plus a side REST surface (src/routes.rs)
-# for cave-runtime.
+# persistence, cluster slots.
 
 [upstream]
+method = "ported"
 org         = "valkey-io"
 repo        = "valkey"
 version     = "8.0.0"
@@ -69,7 +69,7 @@ local    = "src/eviction.rs"
 
 [[files]]
 upstream = "src/cluster.c"
-local    = "src/cluster.rs"
+local    = "src/cluster/mod.rs"
 
 [[files]]
 upstream = "src/acl.c"
@@ -165,9 +165,6 @@ local    = "src/commands/pubsub.rs"
 upstream = "src/commands/info.json"
 local    = "src/commands/server_cmds.rs"
 
-# Side REST surface (cave-runtime integration)
-
-
 # ── Function mappings ────────────────────────────────────────────────────────
 
 [[functions]]
@@ -203,12 +200,12 @@ file          = "src/acl_log.rs"
 [[functions]]
 upstream_name = "crc16"
 local_name    = "crc16"
-file          = "src/cluster.rs"
+file          = "src/cluster/mod.rs"
 
 [[functions]]
 upstream_name = "keyHashSlot"
 local_name    = "hash_slot"
-file          = "src/cluster.rs"
+file          = "src/cluster/mod.rs"
 
 [[functions]]
 upstream_name = "stringmatchlen"
@@ -253,53 +250,8 @@ file          = "src/server.rs"
 # ── Test mappings ────────────────────────────────────────────────────────────
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
-# Redis exposes a wire protocol (RESP) on TCP, not REST, but cave-cache also
-# offers a REST shim in src/routes.rs for the cave-runtime control plane.
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "GET <key>"
-local_path    = "/api/v1/cache/keys/{key}"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "SET <key>"
-local_path    = "/api/v1/cache/keys"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "EXPIRE <key>"
-local_path    = "/api/v1/cache/keys/{key}/expire"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "INCR <key>"
-local_path    = "/api/v1/cache/keys/{key}/incr"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "DECR <key>"
-local_path    = "/api/v1/cache/keys/{key}/decr"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "INFO"
-local_path    = "/api/v1/cache/stats"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "PUBLISH <channel>"
-local_path    = "/api/v1/cache/pubsub/publish"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "SUBSCRIBE <channel>"
-local_path    = "/api/v1/cache/pubsub/{channel}"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "MULTI/EXEC pipeline"
-local_path    = "/api/v1/cache/pipeline"
+# None: Redis speaks RESP, and the REST paths beside it were compiled by nobody
+# and are gone.
 
 [portal_ui]
 upstream_ui  = "RedisInsight (external)"
@@ -501,7 +453,7 @@ note         = "FUNCTION LOAD / FCALL — Redis 7's persisted Lua functions (dis
 [[partial]]
 upstream_pkg = "redis:src/tls.c"
 local_files  = ["src/tls_listener.rs"]
-note         = "Native TLS listener configuration: TlsListenerConfig (bind/tls_port/plain_port/cert+key/ca/client_auth/alpn/allowed_protocols), ClientAuth parser matching upstream `tls-auth-clients yes|no|optional`, validate() (port clash, ALPN whitelist, TLS version whitelist, CA-required-when-mTLS), load() via rustls-pemfile for PKCS#8/PKCS#1/SEC1 keys. Honest scope cut: cryptographic key-cert match + handshake live in rustls server-config builder the caller drives; this module owns the config + PEM-load surface."
+note         = "Native TLS listener configuration: TlsListenerConfig (bind/tls_port/plain_port/cert+key/ca/client_auth/alpn/allowed_protocols), ClientAuth parser matching upstream `tls-auth-clients yes|no|optional`, validate() (port clash, ALPN whitelist, TLS version whitelist, CA-required-when-mTLS), load() via rustls-pki-types for PKCS#8/PKCS#1/SEC1 keys. Honest scope cut: cryptographic key-cert match + handshake live in rustls server-config builder the caller drives; this module owns the config + PEM-load surface."
 
 # ── Upstream test cross-reference (behavioral parity) ────────────────────────
 # Methodology — see crates/cave-scheduler/parity.manifest.toml head

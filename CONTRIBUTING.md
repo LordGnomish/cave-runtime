@@ -121,6 +121,35 @@ CAVE_DEV_MODE=true cargo run -p cave-runtime --features developer-mode
 cargo test -p cave-runtime --features developer-mode   # with its tests
 ```
 
+### A branch that goes on after its merge
+
+`main` gets a pull request as one commit, so the branch and `main` have the same
+work with different commits. Take the content of `main` as it is and keep the
+history of the branch; an ordinary push is enough then, and the TDD gate judges
+only what comes after:
+
+```bash
+git fetch origin
+git checkout --detach origin/main
+git merge -s ours origin/<branch>
+git checkout -B <branch>
+```
+
+## Drafts
+
+Open a pull request as a draft while you work on it. A draft runs the quick
+checks: the form, both versions of Rust that have to build it, Clippy, every
+test of the workspace with the current Rust, the documentation and the licences.
+
+What takes long waits until the pull request is marked as ready for review: the
+tests with the oldest Rust that is supported, real containers and networks, the
+quickstart and three nodes, the image and the programs of a release. From then
+on they run with every push. Wait for them before the merge: GitHub shows a job
+that a draft leaves out as skipped, and counts that as passed. They run on
+`main` as well, except for the programs of a release, which nothing builds again
+before the tag. Pull requests that are checked together, on a branch that has
+all of them, need that branch to be ready.
+
 ## Pull-Request checklist
 
 The PR template will surface this automatically. Manual version:
@@ -168,8 +197,8 @@ Scopes are crate names without the `cave-` prefix (`apiserver`, `etcd`,
 TDD pairs — they make the parity gate's commit-log audit trivial:
 
 ```
-[RED]   cave-keda: port AzureServiceBus scaler upstream test
-[GREEN] cave-keda: implement AzureServiceBus scaler
+[RED]   cave-keda: port the RabbitMQ scaler upstream test
+[GREEN] cave-keda: implement the RabbitMQ scaler
 ```
 
 ## DCO sign-off

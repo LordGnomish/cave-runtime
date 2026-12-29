@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from grafana/oncall, AGPL-3.0: Copyright the authors of grafana/oncall
 //! SMS + voice gateway — `engine/apps/alerts/sms_gateway + voice`.
 //!
 //! Ports OnCall's notify-by-SMS and notify-by-voice surfaces. Upstream
@@ -92,7 +93,7 @@ pub fn is_valid_e164(p: &str) -> bool {
 }
 
 /// SMS body renderer — upstream's `format_sms_body` produces a fixed-shape
-/// "[OnCall] <severity> <title>" line plus a deep link, capped at 160 chars.
+/// `[OnCall] <severity> <title>` line plus a deep link, capped at 160 chars.
 pub fn render_sms_body(alert: &Alert) -> String {
     let sev = format!("{:?}", alert.severity);
     let base = format!("[OnCall] {} {}", sev, alert.title);

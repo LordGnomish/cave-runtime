@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: keycloak/keycloak@v22.0.0 services/src/main/resources/META-INF/keycloak-model-jpa-changelog-master.xml
 //
 // Port of Keycloak's Liquibase changelog to a Flyway-style versioned
@@ -11,7 +12,7 @@
 use chrono::{DateTime, Utc};
 
 /// A single forward-only schema migration. `up_sql` runs verbatim under
-/// the [`MigrationRunner`]'s transaction; we deliberately have no
+/// the `MigrationRunner`'s transaction; we deliberately have no
 /// `down_sql` field because Keycloak's `keycloak-model-jpa-changelog`
 /// is forward-only and downgrades require a snapshot restore.
 #[derive(Debug, Clone, PartialEq, Eq)]

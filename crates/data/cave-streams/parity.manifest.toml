@@ -6,6 +6,7 @@
 # upstreams as `[[upstreams]]` rather than the single `[upstream]` form.
 
 [upstream]
+method = "ported"
 # Primary upstream (kept for the legacy single-upstream parity audit).
 org     = "apache"
 repo    = "kafka"
@@ -363,43 +364,12 @@ upstream_test = "HeartbeatRequestTest"
 local_test    = "test_kafka_heartbeat_roundtrip"
 
 # Pulsar wire
-[[tests]]
-upstream_test = "ServerCnxTest.testConnect"
-local_test    = "test_pulsar_connect_returns_connected"
-
-[[tests]]
-upstream_test = "ServerCnxTest.testProducer"
-local_test    = "test_pulsar_producer_assigns_id"
-
-[[tests]]
-upstream_test = "ServerCnxTest.testSend"
-local_test    = "test_pulsar_send_has_no_receipt_without_a_store"
-
-[[tests]]
-upstream_test = "ServerCnxTest.testSubscribe"
-local_test    = "test_pulsar_subscribe_creates_consumer"
-
-[[tests]]
-upstream_test = "ServerCnxTest.testAck"
-local_test    = "test_pulsar_ack_advances_consumer"
-
-[[tests]]
-upstream_test = "TopicNameTest.testFullName"
-local_test    = "test_topic_name_parse_persistent"
-
 # Bookkeeper-style segment log
-[[tests]]
-upstream_test = "BookieTest.testAddEntry"
-local_test    = "test_segment_log_append_assigns_offset"
-
-[[tests]]
-upstream_test = "EnsembleTest.testQuorumWrite"
-local_test    = "test_ensemble_write_satisfies_quorum"
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
 
-
 # Schema Registry — Confluent-compatible REST surface (cave-streams native impl)
+
 [[surfaces]]
 kind          = "http"
 upstream_path = "/subjects/{subject}/versions"
@@ -431,7 +401,6 @@ loc          = 293
 priority     = "P1"
 notes        = "Kafka topic browser"
 last_audit   = "2026-05-11"
-
 
 # ═════════════════════════════════════════════════════════════════════════════
 # Package-level inventory (added 2026-05-12; dual-upstream Kafka + Pulsar)
@@ -727,282 +696,23 @@ note         = "BC crypto provider — Rust uses ring"
 #   * pulsar-io-connectors           → mapped (src/pulsar_io_connectors.rs)
 #   * kafka-streams-processor-api    → mapped (src/kafka_streams_processor.rs)
 
-
 # ── Upstream test cross-reference (behavioral parity) ────────────────────────
 # Methodology — see crates/cave-scheduler/parity.manifest.toml head.
 
 [behavioral_parity]
-audit_scope = "UnifiedLog + ProducerStateManager + GroupCoordinator/range+roundrobin (kafka 4.2.0)"
-audit_at    = "2026-05-13"
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/log/UnifiedLogTest.scala"
-upstream_name  = "UnifiedLogTest/appendRecordsAssignsMonotonicOffsets"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_segment_log_append_assigns_monotonic_offsets"
-status         = "ported"
-notes          = "Each append returns the previous next_offset + 1."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/log/UnifiedLogTest.scala"
-upstream_name  = "UnifiedLogTest/readReturnsEntriesFromOffset"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_segment_log_read_returns_entries_starting_at_offset"
-status         = "ported"
-notes          = "Read starts at the requested offset, returns all entries ≥ it."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/log/UnifiedLogTest.scala"
-upstream_name  = "UnifiedLogTest/rollSegmentOnSizeThreshold"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_segment_log_rolls_when_active_segment_exceeds_max_bytes"
-status         = "ported"
-notes          = "Segment rolls when next append would exceed max_segment_bytes."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/log/UnifiedLogTest.scala"
-upstream_name  = "UnifiedLogTest/truncateBeforeAdvancesLogStart"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_segment_log_truncate_before_advances_log_start_and_drops_entries"
-status         = "ported"
-notes          = "truncate_before(N) drops entries < N and advances log_start_offset."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/log/ProducerStateManagerTest.scala"
-upstream_name  = "ProducerStateManagerTest/firstBatchAccepted"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_producer_id_first_batch_accepted"
-status         = "ported"
-notes          = "Initial batch always accepted; last_sequence = base + count - 1."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/log/ProducerStateManagerTest.scala"
-upstream_name  = "ProducerStateManagerTest/inOrderBatchExtendsSequence"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_producer_id_in_order_extends_sequence"
-status         = "ported"
-notes          = "base_sequence == last_sequence + 1 → Accepted, sequence advances."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/log/ProducerStateManagerTest.scala"
-upstream_name  = "ProducerStateManagerTest/duplicateBatchDetected"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_producer_id_duplicate_returns_duplicate"
-status         = "ported"
-notes          = "base_sequence ≤ last_sequence → Duplicate (safe to ack)."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/log/ProducerStateManagerTest.scala"
-upstream_name  = "ProducerStateManagerTest/outOfOrderSequenceRejected"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_producer_id_out_of_order_returns_out_of_order"
-status         = "ported"
-notes          = "base_sequence > last_sequence + 1 → OutOfOrder (Kafka error 28)."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/log/ProducerStateManagerTest.scala"
-upstream_name  = "ProducerStateManagerTest/lowerEpochFenced"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_producer_id_lower_epoch_is_fenced"
-status         = "ported"
-notes          = "epoch < current → INVALID_PRODUCER_EPOCH-equivalent error."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/log/ProducerStateManagerTest.scala"
-upstream_name  = "ProducerStateManagerTest/higherEpochPersists"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_producer_id_higher_epoch_persists_into_state"
-status         = "ported"
-notes          = "epoch > current → bump persisted broker-side."
-
-[[upstream_test]]
-upstream_path  = "core/.../coordinator/transaction/ProducerIdManagerTest.scala"
-upstream_name  = "ProducerIdManagerTest/allocateMonotonic"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_producer_id_manager_allocates_monotonic_ids"
-status         = "ported"
-notes          = "allocate() returns strictly increasing IDs."
-
-[[upstream_test]]
-upstream_path  = "clients/.../consumer/internals/RangeAssignorTest.java"
-upstream_name  = "RangeAssignorTest/evenSplit"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_rebalance_range_assignor_evenly_splits"
-status         = "ported"
-notes          = "Even split among members when partitions divide evenly."
-
-[[upstream_test]]
-upstream_path  = "clients/.../consumer/internals/RangeAssignorTest.java"
-upstream_name  = "RangeAssignorTest/unevenSplit_remainderToEarlierMembers"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_rebalance_range_assignor_distributes_remainder_to_earlier_members"
-status         = "ported"
-notes          = "Remainder partitions assigned to alphabetically-earlier members."
-
-[[upstream_test]]
-upstream_path  = "clients/.../consumer/internals/RoundRobinAssignorTest.java"
-upstream_name  = "RoundRobinAssignorTest/interleavesPartitions"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_rebalance_roundrobin_interleaves_partitions"
-status         = "ported"
-notes          = "Partitions assigned in alternating fashion across sorted members."
-
-[[upstream_test]]
-upstream_path  = "clients/.../consumer/internals/ConsumerProtocolTest.java"
-upstream_name  = "ConsumerProtocolTest/protocol_aliases"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_rebalance_protocol_from_str_recognises_aliases"
-status         = "ported"
-notes          = "Round-robin, range, cooperative-sticky string aliases parsed correctly."
-
-# Honest "still missing" entries.
-
-[[upstream_test]]
-upstream_path  = "core/.../coordinator/group/GroupCoordinatorTest.scala"
-upstream_name  = "GroupCoordinatorTest/joinGroupStableAfterRebalance"
-cave_path      = "—"
-cave_test_name = "—"
-status         = "missing"
-notes          = "Full join_group → sync_group → heartbeat lifecycle not yet expressed as upstream-port test."
-
-[[upstream_test]]
-upstream_path  = "core/.../coordinator/transaction/TransactionCoordinatorTest.scala"
-upstream_name  = "TransactionCoordinatorTest/commitTransactionMarkersWritten"
-cave_path      = "—"
-cave_test_name = "—"
-status         = "missing"
-notes          = "Transaction markers (COMMIT/ABORT) write path not yet covered behaviourally."
+audit_scope = "GroupMetadataManager/heartbeat + Connect: ConnectorsResource + StandaloneHerder + DistributedHerder (kafka 4.2.0)"
+audit_at    = "2026-12-28"
 
 # ── Batch 3 upstream tests (2026-05-14) ──────────────────────────────────────
 # Appended to the existing [behavioral_parity] audit.
 
 [[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/coordinator/group/GroupCoordinatorTest.scala"
-upstream_name  = "GroupCoordinatorTest/testJoinGroupAssignsMemberId"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_group_coordinator_join_group_assigns_member_id_and_starts_rebalance"
-status         = "ported"
-notes          = "Empty member_id → fresh id + state=PreparingRebalance + generation=1."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/coordinator/group/GroupCoordinatorTest.scala"
-upstream_name  = "GroupCoordinatorTest/testJoinGroupReusesProvidedMemberId"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_group_coordinator_join_group_reuses_provided_member_id"
-status         = "ported"
-notes          = "Non-empty member_id on rejoin reused verbatim."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/coordinator/group/GroupCoordinatorTest.scala"
-upstream_name  = "GroupCoordinatorTest/testHeartbeatUnknownMember"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_group_coordinator_heartbeat_unknown_member_errors"
-status         = "ported"
-notes          = "Heartbeat for non-member → StreamsError::MemberNotFound."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/coordinator/group/GroupCoordinatorTest.scala"
-upstream_name  = "GroupCoordinatorTest/testHeartbeatIllegalGeneration"
+upstream_path  = "group-coordinator/src/test/java/org/apache/kafka/coordinator/group/GroupMetadataManagerTest.java"
+upstream_name  = "GroupMetadataManagerTest/testHeartbeatIllegalGeneration"
 cave_path      = "tests/upstream_port_batch3.rs"
 cave_test_name = "upstream_group_coordinator_heartbeat_illegal_generation_errors"
 status         = "ported"
 notes          = "Wrong generation → StreamsError::IllegalGeneration."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/coordinator/group/GroupCoordinatorTest.scala"
-upstream_name  = "GroupCoordinatorTest/testHeartbeatDuringRebalance"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_group_coordinator_heartbeat_during_rebalance_returns_rebalance_in_progress"
-status         = "ported"
-notes          = "PreparingRebalance state → heartbeat returns Kafka error_code=27 (REBALANCE_IN_PROGRESS)."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/coordinator/group/GroupCoordinatorTest.scala"
-upstream_name  = "GroupCoordinatorTest/testSyncGroupTransitionsToStable"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_group_coordinator_sync_group_transitions_to_stable"
-status         = "ported"
-notes          = "SyncGroup with leader's assignment → state=Stable; heartbeat returns 0."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/coordinator/group/GroupCoordinatorTest.scala"
-upstream_name  = "GroupCoordinatorTest/testLeaveGroup"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_group_coordinator_leave_group_removes_member_and_bumps_generation"
-status         = "ported"
-notes          = "LeaveGroup drops the member and elects a new leader from remaining members."
-
-[[upstream_test]]
-upstream_path  = "core/src/test/scala/unit/kafka/coordinator/group/GroupCoordinatorTest.scala"
-upstream_name  = "GroupCoordinatorTest/testDeleteGroupRefusesActiveMembers"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_group_coordinator_delete_group_refuses_when_active_members"
-status         = "ported"
-notes          = "DeleteGroup refuses while members are active; succeeds after all leave."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/ConnectorConfigTest.java"
-upstream_name  = "ConnectorConfigTest/derive_source_type_from_class"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_connect_connector_derives_source_type_from_class_name"
-status         = "ported"
-notes          = "Connector::new infers Source/Sink from `connector.class` substring."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/ConnectorConfigTest.java"
-upstream_name  = "ConnectorConfigTest/tasks_max_creates_task_slots"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_connect_connector_tasks_max_creates_task_slots"
-status         = "ported"
-notes          = "tasks.max = N → N pre-allocated Task slots with deterministic ids."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/WorkerTest.java"
-upstream_name  = "WorkerTest/start_transitions_to_running"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_connect_worker_start_transitions_connector_and_tasks_to_running"
-status         = "ported"
-notes          = "Connector.start() → state=Running + every task to TaskState::Running."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/distributed/DistributedHerderTest.java"
-upstream_name  = "DistributedHerderTest/createConnectorRejectsDuplicate"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_connect_cluster_create_connector_rejects_duplicate"
-status         = "ported"
-notes          = "create_connector with existing name → ConnectorAlreadyExists."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/distributed/DistributedHerderTest.java"
-upstream_name  = "DistributedHerderTest/pauseConnectorTransitionsTasks"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_connect_cluster_pause_connector_transitions_tasks_to_paused"
-status         = "ported"
-notes          = "pause_connector pauses the connector AND every task."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/distributed/DistributedHerderTest.java"
-upstream_name  = "DistributedHerderTest/restartTaskClearsFailureTrace"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_connect_cluster_restart_task_clears_failure_trace"
-status         = "ported"
-notes          = "restart_task brings task to Running and clears the failure trace."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/PluginConfigTest.java"
-upstream_name  = "PluginConfigTest/validate_config_rejects_missing_connector_class"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_connect_cluster_validate_config_rejects_missing_connector_class"
-status         = "ported"
-notes          = "validate_config returns error_count=1 when connector.class missing."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/distributed/DistributedHerderTest.java"
-upstream_name  = "DistributedHerderTest/deleteConnectorRemovesFromCluster"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_connect_cluster_delete_connector_removes_from_list"
-status         = "ported"
-notes          = "delete_connector removes the connector + future get_connector → NotFound."
 
 # ── Batch 4 (2026-05-14) — Kafka Connect REST admin API ──────────────────────
 
@@ -1064,6 +774,30 @@ notes          = "Body name != config.name throws BadRequestException → 400 (c
 
 [[upstream_test]]
 upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/rest/resources/ConnectorsResourceTest.java"
+upstream_name  = "ConnectorsResourceTest/testDeleteConnector"
+cave_path      = "tests/upstream_port_batch4.rs"
+cave_test_name = "upstream_rest_delete_connector_returns_204_or_404"
+status         = "ported"
+notes          = "DELETE /connectors/{c} takes it out of the list."
+
+[[upstream_test]]
+upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/rest/resources/ConnectorsResourceTest.java"
+upstream_name  = "ConnectorsResourceTest/testDeleteConnectorNotFound"
+cave_path      = "tests/upstream_port_batch4.rs"
+cave_test_name = "upstream_rest_delete_connector_returns_204_or_404"
+status         = "ported"
+notes          = "DELETE of an unknown connector → 404 NotFound."
+
+[[upstream_test]]
+upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/rest/resources/ConnectorsResourceTest.java"
+upstream_name  = "ConnectorsResourceTest/testGetConnectorConfigConnectorNotFound"
+cave_path      = "tests/upstream_port_batch4.rs"
+cave_test_name = "upstream_rest_connector_status_present_or_none"
+status         = "partial"
+notes          = "An unknown connector has no status; the upstream asks for its config."
+
+[[upstream_test]]
+upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/rest/resources/ConnectorsResourceTest.java"
 upstream_name  = "ConnectorsResourceTest/testRestartConnectorAndTasksRequestAccepted"
 cave_path      = "tests/upstream_port_batch4.rs"
 cave_test_name = "upstream_rest_restart_connector_and_tasks_returns_202_accepted_with_state_info"
@@ -1078,81 +812,10 @@ cave_test_name = "upstream_rest_restart_connector_not_found_returns_404"
 status         = "ported"
 notes          = "Restart unknown connector throws NotFoundException → 404."
 
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/main/java/org/apache/kafka/connect/runtime/rest/resources/ConnectorsResource.java"
-upstream_name  = "ConnectorsResource/pauseConnector"
-cave_path      = "tests/upstream_port_batch4.rs"
-cave_test_name = "upstream_rest_pause_connector_idempotent_returns_unit_or_404"
-status         = "ported"
-notes          = "PUT /pause idempotent (second call ok); unknown connector → AdminError::NotFound (404)."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/main/java/org/apache/kafka/connect/runtime/rest/resources/ConnectorsResource.java"
-upstream_name  = "ConnectorsResource/resumeConnector"
-cave_path      = "tests/upstream_port_batch4.rs"
-cave_test_name = "upstream_rest_resume_connector_after_pause_resumes_running"
-status         = "ported"
-notes          = "PUT /resume restores RUNNING state (visible via /status)."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/rest/resources/ConnectorsResourceTest.java"
-upstream_name  = "ConnectorsResourceTest/testDeleteConnector + testDeleteConnectorNotFound"
-cave_path      = "tests/upstream_port_batch4.rs"
-cave_test_name = "upstream_rest_delete_connector_returns_204_or_404"
-status         = "ported"
-notes          = "DELETE /connectors/{c} succeeds (removes from list) or 404 NotFound."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/rest/resources/ConnectorsResourceTest.java"
-upstream_name  = "ConnectorsResourceTest/testGetConnectorConfigConnectorNotFound + status happy path"
-cave_path      = "tests/upstream_port_batch4.rs"
-cave_test_name = "upstream_rest_connector_status_present_or_none"
-status         = "ported"
-notes          = "GET /status returns ConnectorStateInfo with per-task state when known; None when unknown (HTTP 404)."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/main/java/org/apache/kafka/connect/runtime/rest/resources/ConnectorPluginsResource.java"
-upstream_name  = "ConnectorPluginsResource/validateConfigs (error path)"
-cave_path      = "tests/upstream_port_batch4.rs"
-cave_test_name = "upstream_rest_validate_config_reports_missing_required_keys"
-status         = "ported"
-notes          = "Missing connector.class surfaces validation_errors entry + error_count ≥ 1; 200 OK envelope."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/main/java/org/apache/kafka/connect/runtime/rest/resources/ConnectorPluginsResource.java"
-upstream_name  = "ConnectorPluginsResource/validateConfigs (happy path)"
-cave_path      = "tests/upstream_port_batch4.rs"
-cave_test_name = "upstream_rest_validate_config_happy_path_reports_zero_errors"
-status         = "ported"
-notes          = "All required keys present → error_count=0, status 200, ConfigInfos.name echoes plugin class."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/main/java/org/apache/kafka/connect/runtime/rest/resources/RootResource.java"
-upstream_name  = "RootResource/serverInfo"
-cave_path      = "tests/upstream_port_batch4.rs"
-cave_test_name = "upstream_rest_root_server_info_exposes_kafka_cluster_id"
-status         = "ported"
-notes          = "GET / returns 200 + ServerInfo {version, commit, kafka_cluster_id}; cluster_id sourced from constructor."
-
 # Honest deferral — RestServerTest.java was reorganised between 4.1 and 4.2;
 # the 4.2.0 raw fetch 404s on raw.githubusercontent.com. The HTTP-server
 # framing layer (jersey/jetty advertised-URL + error envelope mapping)
 # is out of scope for this state-machine port and not counted here.
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/rest/RestServerTest.java"
-upstream_name  = "RestServerTest/advertisedUrlFormation"
-cave_path      = ""
-cave_test_name = ""
-status         = "missing"
-notes          = "Jersey/Jetty advertised-URL formation — HTTP-server bootstrap layer; not a REST-semantics test."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/rest/RestServerTest.java"
-upstream_name  = "RestServerTest/errorEnvelopeMapping"
-cave_path      = ""
-cave_test_name = ""
-status         = "missing"
-notes          = "Jersey ExceptionMapper → JSON envelope mapping — framework concern, deferred."
 
 # ── batch4 (2026-05-14) — StandaloneHerder + DistributedHerder + KafkaOffsetBackingStore + Tiered Storage ─
 
@@ -1174,11 +837,11 @@ notes          = "duplicate name without allow_replace returns HerderError::Alre
 
 [[upstream_test]]
 upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/standalone/StandaloneHerderTest.java"
-upstream_name  = "StandaloneHerderTest/testTargetStates (PAUSED)"
+upstream_name  = "StandaloneHerderTest/testTargetStates"
 cave_path      = "tests/upstream_port_batch4_connect.rs"
 cave_test_name = "upstream_standalone_pause_transitions_target_state"
-status         = "ported"
-notes          = "set_target_state(Paused) toggles target_state but keeps tasks_max slots."
+status         = "partial"
+notes          = "set_target_state(Paused) is kept; the upstream stops the connector too."
 
 [[upstream_test]]
 upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/standalone/StandaloneHerderTest.java"
@@ -1197,73 +860,9 @@ status         = "ported"
 notes          = "Standalone mode throws UnsupportedOperationException on put_task_configs."
 
 [[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/standalone/StandaloneHerderTest.java"
-upstream_name  = "StandaloneHerderTest/fenceZombieSourceTasks"
-cave_path      = ""
-cave_test_name = ""
-status         = "missing"
-notes          = "KRaft EOS feature (fence zombie source tasks) — out-of-scope for this batch."
-
-[[upstream_test]]
 upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/distributed/DistributedHerderTest.java"
 upstream_name  = "DistributedHerderTest/testJoinAssignment"
 cave_path      = "tests/upstream_port_batch4_connect.rs"
 cave_test_name = "upstream_distributed_first_member_becomes_leader"
-status         = "ported"
-notes          = "First member joining becomes leader; generation bumps to 1."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/distributed/DistributedHerderTest.java"
-upstream_name  = "DistributedHerderTest/testRebalanceAssignment"
-cave_path      = "tests/upstream_port_batch4_connect.rs"
-cave_test_name = "upstream_distributed_assign_distributes_tasks_rendezvous"
-status         = "ported"
-notes          = "Rendezvous-hash assign distributes 4 tasks across 2 members with both members owning ≥1."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/distributed/DistributedHerderTest.java"
-upstream_name  = "DistributedHerderTest/testRebalanceOnLeave"
-cave_path      = "tests/upstream_port_batch4_connect.rs"
-cave_test_name = "upstream_distributed_member_leave_triggers_rebalance"
-status         = "ported"
-notes          = "Member leave bumps generation + transitions state → Rebalancing."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/distributed/DistributedHerderTest.java"
-upstream_name  = "DistributedHerderTest/testRollingBounceUpgrade"
-cave_path      = ""
-cave_test_name = ""
-status         = "missing"
-notes          = "Depends on real config-topic rebalance + version-handshake; tracked under IncrementalAssignor follow-up."
-
-[[upstream_test]]
-upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/KafkaOffsetBackingStoreTest.java"
-upstream_name  = "KafkaOffsetBackingStoreTest/testReplayHonorsTombstones"
-cave_path      = "tests/upstream_port_batch4_connect.rs"
-cave_test_name = "upstream_kafka_offset_store_replay_tombstone_deletes_key"
-status         = "ported"
-notes          = "Replay applies Put then Tombstone in order; key disappears from materialised view."
-
-[[upstream_test]]
-upstream_path  = "storage/src/test/java/org/apache/kafka/storage/internals/log/RemoteLogManagerTest.java"
-upstream_name  = "RemoteLogManagerTest/testFindSegmentForOffset"
-cave_path      = "tests/upstream_port_batch4_connect.rs"
-cave_test_name = "upstream_tiered_remote_log_mgr_find_segment_for_offset"
-status         = "ported"
-notes          = "find_segment_for_offset returns the segment whose [start..=end] contains the offset."
-
-[[upstream_test]]
-upstream_path  = "storage/src/test/java/org/apache/kafka/storage/internals/log/RemoteLogManagerTest.java"
-upstream_name  = "RemoteLogManagerTest/testRetentionDeletesOldSegments"
-cave_path      = "tests/upstream_port_batch4_connect.rs"
-cave_test_name = "upstream_tiered_remote_log_mgr_retention_removes_old"
-status         = "ported"
-notes          = "apply_retention removes every segment whose end_offset < min_kept_offset."
-
-[[upstream_test]]
-upstream_path  = "storage/src/test/java/org/apache/kafka/storage/internals/log/RemoteIndexCacheTest.java"
-upstream_name  = "RemoteIndexCacheTest/testLruEviction"
-cave_path      = "tests/upstream_port_batch4_connect.rs"
-cave_test_name = "upstream_tiered_remote_index_cache_evicts_coldest"
-status         = "ported"
-notes          = "Inserting beyond capacity evicts the least-recently-used entry."
+status         = "partial"
+notes          = "The first member leads; the upstream has it start its connector and task too."

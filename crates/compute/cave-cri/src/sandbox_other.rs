@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from containerd/containerd, Apache-2.0: Copyright The containerd Authors
 //! Cross-platform sandbox runners — Windows + FreeBSD.
 //!
 //! Cite: containerd `pkg/cri/server/podsandbox/sandbox_run_other.go`
@@ -63,7 +64,7 @@ pub struct WindowsSandbox {
     pub job_object_name: String,
     /// Host Compute Service container id — looks like a GUID.
     pub hcs_container_id: String,
-    /// Sandbox state. Driven by [`WindowsSandbox::transition`].
+    /// Sandbox state. Driven by `WindowsSandbox::transition`.
     pub state: SandboxState,
     pub created_at: DateTime<Utc>,
     pub stopped_at: Option<DateTime<Utc>>,

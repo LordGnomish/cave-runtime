@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Cave Runtime contributors
+// Ported in part from apache/kafka, Apache-2.0: Copyright 2026 The Apache Software Foundation
 //
 // Source: apache/kafka@9f8b3ad416bd416f3706f3d7a1f425b9dd8bc5f2
 //   connect/runtime/src/main/java/org/apache/kafka/connect/runtime/KafkaOffsetBackingStore.java
@@ -36,8 +37,8 @@
 //!
 //! ## TODO(S2→S1)
 //!
-//! A bridge that adapts cave-streams' production [`crate::producer::Producer`]
-//! + [`crate::consumer::Consumer`] onto `KafkaOffsetTopicClient` is
+//! A bridge that adapts cave-streams' production `crate::producer::Producer`
+//! + `crate::consumer::Consumer` onto `KafkaOffsetTopicClient` is
 //! intentionally not shipped here because Producer/Consumer are
 //! parameterised on `StreamStorage` (broker-internal); plugging them
 //! requires extending consumer_group/kafka_wire surfaces which S1
