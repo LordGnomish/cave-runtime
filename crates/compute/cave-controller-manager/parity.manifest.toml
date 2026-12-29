@@ -52,8 +52,7 @@ source_sha = "ecf6decece6a6de25a57aad9ba90b6ce580f6f78"
 # 2026-05-14 batch4 close-out: cronjob `unimplemented!()` cron-parser
 # stub replaced with a real 5-field Vixie/robfig-compatible evaluator;
 # deployment rollout progress conditions + job activeDeadlineSeconds
-# now modelled. Three "missing" upstream_test entries flipped to
-# "ported" (+17 new entries → 84 total). No package-level row moved
+# now modelled. No package-level row moved
 # (we filled in sub-package depth, not new sub-package surface), so
 # fill_ratio stays at 0.9111 — bump comes only via behavioral_parity.
 # See docs/parity/cave-controller-manager-port-2026-05-12.md for methodology.
@@ -335,13 +334,7 @@ last_audit   = "2026-05-11"
 
 [behavioral_parity]
 audit_scope = "deployment + replicaset + job + cronjob + daemonset (kubernetes v1.36.0)"
-audit_at    = "2026-05-14"
-# Batch4 close-out (same day): three honest "missing" rows replaced
-# with 20 ported subtests covering deployment progress conditions,
-# job activeDeadlineSeconds (pastActiveDeadline parity), and the
-# cronjob nextScheduleTime / mostRecentScheduleTime cron evaluator.
-# Total upstream_test rows: 23 (batch3 deployment/rs/job/cronjob/ds) +
-# 20 (batch4) = 43 ported, 0 missing in this scope.
+audit_at    = "2026-12-28"
 
 [[upstream_test]]
 upstream_path  = "pkg/controller/controller_ref_manager_test.go"
@@ -362,10 +355,10 @@ notes          = "Indexed-job scheduler picks lowest pending indexes up to paral
 [[upstream_test]]
 upstream_path  = "pkg/controller/daemon/daemon_controller_test.go"
 upstream_name  = "TestNodeShouldRunDaemonPod"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_daemonset_node_should_run_skips_unschedulable_node"
-status         = "partial"
-notes          = "Cordoned/unschedulable nodes never run a DS pod."
+cave_path      = "—"
+cave_test_name = "—"
+status         = "missing"
+notes          = "Kubernetes runs the pod on a cordoned node too, as `run/daemonset.rs` does; the model `node_should_run` does not."
 
 [[upstream_test]]
 upstream_path  = "staging/src/k8s.io/component-helpers/scheduling/corev1/helpers_test.go"

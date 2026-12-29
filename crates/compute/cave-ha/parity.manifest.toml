@@ -21,14 +21,16 @@ url     = "https://github.com/etcd-io/etcd"
 # 2026-05-29 Charter v2 close — fill_ratio 0.0 → 1.0
 #
 # Counting model (ADR-RUNTIME-PARITY-100-PCT-001):
-#   mapped   = 94  (29 [[files]] + 22 [[functions]] + 31 [[tests]] + 12 [[surfaces]])
+#   mapped   = 63  (29 [[files]] + 22 [[functions]] + 12 [[surfaces]])
 #              An entry names what the local file does the work of. It is no port
 #              line by line; README.md has what raft 3.7 does beyond it.
 #   skipped  = 11  (etcd surfaces out of scope per §5 categories below)
 #   unmapped = 0
-#   total    = 105
-#   fill_ratio = (94 + 0 + 11) / 105 = 1.0
-#   honest_ratio = 94 / 105 = 0.8952 (real baseline — no inflation)
+#   total    = 74
+#   fill_ratio = (63 + 0 + 11) / 74 = 1.0
+#   honest_ratio = 63 / 74 = 0.8514 (real baseline — no inflation)
+#   Until 2026-12-28 it counted 31 names of tests too: etcd has one of them, and
+#   that one is about something else.
 #
 # §5 scope-cut rationale per ADR-RUNTIME-PARITY-100-PCT-001:
 #   • CLI tooling        — etcdctl, etcd-dump-logs (partial), tools/ → cavectl
@@ -42,17 +44,17 @@ url     = "https://github.com/etcd-io/etcd"
 # go.etcd.io/raft v3.7.0. Three skipped entries named folders that are not there
 # any more (client/v2, v2http) or were never there (third_party) and are gone.
 #
-mapped_count    = 94
+mapped_count    = 63
 partial_count   = 0
 skipped_count   = 11
 unmapped_count  = 0
-total           = 105
+total           = 74
 fill_ratio      = 1.0
-honest_ratio    = 0.8952  # 94/105 — real implementation baseline, no inflation
+honest_ratio    = 0.8514  # 63/74 — real implementation baseline, no inflation
 adr_justified_ratio  = 1.0
 adr_justification    = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source  = "manifest"
-last_audit  = "2026-12-23"
+last_audit  = "2026-12-28"
 infra_only  = false
 
 # ── Scope-cut entries (skipped) — 2026-05-29 reclassification ────────────────
@@ -347,16 +349,6 @@ file          = "src/dr/recovery.rs"
 upstream_name = "drillRecover"
 local_name    = "recover"
 file          = "src/dr/recovery.rs"
-
-# ── Test mappings ────────────────────────────────────────────────────────────
-# NOTE: calculator only walks files under source_root ("src"); these are the
-# inline-mod tests. Integration tests in tests/* (election, replication,
-# partition) are real but live outside the calculator's scope. Those live in:
-#   tests/election_test.rs, tests/replication_test.rs, tests/partition_test.rs
-
-[[tests]]
-upstream_test = "TestSnapshotOrdering"
-local_test    = "test_snapshot_ordering"
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
 

@@ -7,7 +7,7 @@
 //!
 //! A TableProvider exposes its schema + scan capability so the engine
 //! can build a TableScan node. The MVP ships `MemTable` (in-memory
-//! Vec<Row>) and `CsvSource` (string-parsed at construction time, one
+//! `Vec<Row>`) and `CsvSource` (string-parsed at construction time, one
 //! row per CSV record). A Parquet impl + an Iceberg adapter live in
 //! lakehouse-ray-2.
 

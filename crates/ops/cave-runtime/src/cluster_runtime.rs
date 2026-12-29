@@ -40,6 +40,7 @@ use std::time::Duration;
 use tokio::fs;
 use tracing::{error, info, warn};
 
+use crate::apiserver_log::{self, ApiserverLog};
 use crate::cluster::ClusterManifest;
 use crate::cluster_tls::{Authority, Doorkeeper, NOBODYS_TIME, WithoutCertificate};
 use crate::etcd_files::{self, EtcdLog};
@@ -50,7 +51,7 @@ use crate::raft_transport::{
     Peer, PeerRegistry, RaftListenerState, election_timer_loop, handle_members,
     handle_raft_message, heartbeat_loop,
 };
-use crate::{cluster, cluster_access, cluster_defaults, cluster_files, cluster_tls};
+use crate::{cluster, cluster_access, cluster_defaults, cluster_files, cluster_tls, listener};
 
 const ETCD_PORT: u16 = 2379;
 const APISERVER_PORT: u16 = 6443;
@@ -65,6 +66,8 @@ pub struct ClusterRuntime {
     /// What keeps the files of etcd, once the ports are open.
     etcd_log: Arc<OnceLock<EtcdLog>>,
     pub apiserver_store: Arc<cave_apiserver::store::ResourceStore>,
+    /// What keeps the files of the apiserver, once the ports are open.
+    pub apiserver_log: apiserver_log::Later,
     pub bootstrap_tokens: Vec<String>,
     /// Whose certificates count at the two ports.
     pub authority: Authority,
@@ -189,6 +192,7 @@ impl ClusterRuntime {
             etcd_found,
             etcd_log: Arc::default(),
             apiserver_store,
+            apiserver_log: Arc::default(),
             bootstrap_tokens,
             authority,
             ca_key_pem,
@@ -290,18 +294,13 @@ impl ClusterRuntime {
                 );
                 Some(std::sync::Arc::new(bridge) as cave_etcd::raft_bridge::SharedRaftBridge)
             };
-        // Background: apiserver WAL writer — appends the ResourceStore's
-        // Added/Modified/Deleted events to disk with fsync, as JSON-encoded
-        // payloads.
-        let api_wal_path = self.data_dir.join("apiserver/wal.log");
-        let api_wal_rx = self.apiserver_store.subscribe();
-        let numbers = self.numbers.logs.apiserver.clone();
-        tokio::spawn(async move {
-            let writer = apiserver_persist::run_wal_writer(api_wal_path, api_wal_rx, numbers);
-            if let Err(e) = writer.await {
-                warn!(error = %e, "apiserver WAL writer task ended");
-            }
-        });
+        // From here on a change of the apiserver is on the disk before its answer.
+        let log = ApiserverLog::open(
+            &self.data_dir,
+            self.apiserver_store.clone(),
+            self.numbers.logs.apiserver.clone(),
+        );
+        let _ = self.apiserver_log.set(log.await?);
 
         // Background: a snapshot of the apiserver's store every 60s. The one of
         // etcd is up to its log.
@@ -409,17 +408,20 @@ impl ClusterRuntime {
 
     /// The routes on port 6443. `cluster_access` stands in front of them.
     pub(crate) fn routes_of_the_apiserver(&self) -> Router {
-        apiserver_router(
+        let routes = apiserver_router(
             self.apiserver_store.clone(),
             self.bootstrap_tokens.clone(),
             self.authority.pem.clone(),
             self.ca_key_pem.clone(),
             self.peer_registry.clone(),
-        )
+        );
+        // What nodes say to each other about Raft waits for no disk.
+        let (store, log) = (self.apiserver_store.clone(), self.apiserver_log.clone());
+        let routes = apiserver_log::keeping(routes, store, log);
         // Mount the Raft-consensus routes (RPC + leader-info + propose).
         // They live on the same TLS listener so a peer's CA-pinned reqwest
         // client reaches them without a separate trust store.
-        .merge(crate::raft_driver::router(self.raft.clone()))
+        routes.merge(crate::raft_driver::router(self.raft.clone()))
     }
 
     /// What this node talks to the others with. A cluster of one node can do
@@ -515,7 +517,7 @@ impl Ports {
 }
 
 fn listen(address: SocketAddr) -> Result<TcpListener> {
-    TcpListener::bind(address).with_context(|| format!("cannot listen on {address}"))
+    listener::bind(address).with_context(|| format!("cannot listen on {address}"))
 }
 
 /// How a port speaks HTTP/2.
@@ -558,7 +560,7 @@ fn serve(
     routes: Router,
 ) -> Result<()> {
     info!(addr = %listener.local_addr()?, "{name} TLS listener starting");
-    let mut server = axum_server::from_tcp(listener).acceptor(Doorkeeper::new(tls, NOBODYS_TIME));
+    let mut server = axum_server::from_tcp(listener)?.acceptor(Doorkeeper::new(tls, NOBODYS_TIME));
     let mut builder = server.http_builder().http2();
     let (interval, answer) = http2.ping;
     builder
@@ -945,7 +947,7 @@ const NO_NODE_NAME: &str =
 // apiserver persistence (snapshot + WAL, mirrors the cave-etcd pattern)
 // ---------------------------------------------------------------------------
 
-mod apiserver_persist {
+pub(crate) mod apiserver_persist {
     //! Persist the cave-apiserver `ResourceStore` to disk so K8s resources
     //! survive process restarts (kill -9 included).
     //!
@@ -955,9 +957,9 @@ mod apiserver_persist {
     //!   version that is used up. Written at every start and every 60s. Before
     //!   the store gave versions this was the array of the objects alone; such
     //!   a file is still read.
-    //! * `wal.log` — append-only frame of every Added/Modified/Deleted
-    //!   watch event, over all runs of the process. Fsync'd per record. The
-    //!   object in it carries the version of the change.
+    //! * `wal.log` — a record of every change, over all runs of the process. The
+    //!   object in it carries the version of the change. A change is answered when
+    //!   it is there; how it is written says [`crate::apiserver_log`].
     //!
     //! A restart puts the snapshot back and repeats the records with a higher
     //! version than the snapshot has. After a snapshot that does not say its
@@ -971,10 +973,7 @@ mod apiserver_persist {
     //! Versions go on above every version that was given before, whether it
     //! reached the disk or not: see [`VERSIONS_OF_A_RUN`].
     //!
-    //! Trade-off: the WAL grows unbounded between snapshots; a manual
-    //! `wal.log` rotation is the operator's escape hatch if disk
-    //! pressure becomes a problem. Matches the cave-etcd WAL policy in
-    //! the same crate today.
+    //! The log grows and nothing makes it shorter, as that of etcd.
     //!
     //! Record framing (little-endian):
     //! ```text
@@ -985,19 +984,15 @@ mod apiserver_persist {
     //! ```
 
     use crate::cluster_files::{self, Begins};
-    use crate::metrics::disk::Log;
     use anyhow::{Context, Result};
     use cave_apiserver::resources::Resource;
-    use cave_apiserver::store::{ResourceStore, Snapshot, WatchEvent, WatchEventType};
-    use cave_kernel::eventbus::EventBusError;
+    use cave_apiserver::store::{Change, ResourceStore, Snapshot, WatchEvent, WatchEventType};
+    use serde::Serialize;
     use serde_json::Value;
     use std::collections::{BTreeMap, HashMap};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::Arc;
-    use std::time::Instant;
-    use tokio::fs::OpenOptions;
-    use tokio::io::AsyncWriteExt;
-    use tracing::{debug, info, warn};
+    use tracing::{info, warn};
 
     const OP_ADDED: u8 = 0;
     const OP_MODIFIED: u8 = 1;
@@ -1006,8 +1001,8 @@ mod apiserver_persist {
     /// How far a start goes above the highest version on the disk, and notes
     /// that there before it gives one.
     ///
-    /// The log is written behind the store: a version that was given right
-    /// before a sudden end may be in no file, while a client has seen it. A
+    /// A change that could not be written has a version all the same, and a
+    /// program that ended before the answer has given some that are in no file. A
     /// run that has noted `n` gives versions above `n`; the next one starts
     /// from `n` at least and leaves this many out, so it is above all of them,
     /// as long as a run does not make more changes than this between two
@@ -1091,92 +1086,14 @@ mod apiserver_persist {
         Ok(store)
     }
 
-    /// Drive the WAL writer task. Returns when the broadcast subscription
-    /// closes. Spawned by `ClusterRuntime::spawn_listeners`.
-    pub async fn run_wal_writer(
-        wal_path: PathBuf,
-        mut rx: cave_kernel::eventbus::Subscription<WatchEvent>,
-        numbers: Log,
-    ) -> Result<()> {
-        let mut file = match open_wal(&wal_path).await {
-            Ok(file) => file,
-            Err(e) => {
-                let error = format!("{e:#}");
-                warn!(error, "the log of the apiserver is not written in this run");
-                loop {
-                    match rx.recv().await {
-                        Ok(_) => _ = numbers.failures.inc(),
-                        Err(EventBusError::Lagged(n)) => _ = numbers.failures.inc_by(n),
-                        Err(_) => return Err(e),
-                    }
-                }
-            }
-        };
-        loop {
-            // cave_kernel::eventbus::Subscription wraps tokio broadcast.
-            match rx.recv().await {
-                Ok(ev) => {
-                    let bytes = match encode_record(&ev) {
-                        Ok(b) => b,
-                        Err(e) => {
-                            warn!(error = %e, "apiserver WAL encode failed");
-                            continue;
-                        }
-                    };
-                    let begun = Instant::now();
-                    if let Err(e) = file.write_all(&bytes).await {
-                        numbers.failures.inc();
-                        warn!(error = %e, "apiserver WAL write failed");
-                        continue;
-                    }
-                    match file.sync_data().await {
-                        Ok(()) => numbers.sync.observe(begun.elapsed().as_secs_f64()),
-                        Err(e) => {
-                            numbers.failures.inc();
-                            warn!(error = %e, "apiserver WAL fsync failed");
-                        }
-                    }
-                }
-                Err(EventBusError::Lagged(n)) => {
-                    numbers.failures.inc_by(n);
-                    warn!(skipped = n, "apiserver WAL subscriber lagged");
-                }
-                Err(EventBusError::Closed) => {
-                    debug!("apiserver WAL writer: broadcast closed");
-                    return Ok(());
-                }
-                Err(EventBusError::NoSubscribers) => {
-                    debug!("apiserver WAL writer: no subscribers");
-                    return Ok(());
-                }
-            }
-        }
-    }
-
-    /// The log at its end, behind the last whole record.
-    async fn open_wal(wal_path: &Path) -> Result<tokio::fs::File> {
-        if let Some(parent) = wal_path.parent() {
-            tokio::fs::create_dir_all(parent).await.ok();
-        }
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(wal_path)
-            .await
-            .with_context(|| format!("open apiserver WAL {}", wal_path.display()))?;
-        let log = tokio::fs::read(wal_path).await?;
-        let whole = cluster_files::records(&log, what_is).whole as u64;
-        drop(log);
-        if let Err(e) = cluster_files::cut(wal_path, &file, whole).await {
-            // The disk can be full. What comes behind a part can be read, too.
-            warn!(error = %format!("{e:#}"), "the log of the apiserver goes on behind a part of a record");
-        }
-        Ok(file)
+    /// Where the last whole record of a log ends.
+    pub fn end_of_records(log: &[u8]) -> u64 {
+        cluster_files::records(log, what_is).whole as u64
     }
 
     /// Write `<data_dir>/apiserver/snapshot.json` atomically, and return when
-    /// it is on the disk.
-    pub async fn persist_snapshot(data_dir: &Path, store: &ResourceStore) -> Result<()> {
+    /// it is on the disk, with the version up to which it has every change.
+    pub async fn persist_snapshot(data_dir: &Path, store: &ResourceStore) -> Result<u64> {
         let snap_path = data_dir.join("apiserver/snapshot.json");
         let mut written = None;
         let save = || {
@@ -1193,23 +1110,27 @@ mod apiserver_persist {
             path = %snap_path.display(),
             "apiserver snapshot persisted"
         );
-        Ok(())
+        Ok(snapshot.resource_version)
     }
 
-    fn encode_record(ev: &WatchEvent) -> Result<Vec<u8>> {
-        let op: u8 = match ev.event_type {
+    /// Adds the record of a change to `out`.
+    pub fn encode_change(change: &Change, out: &mut Vec<u8>) -> Result<()> {
+        encode(&change.event_type, &*change.object, out)
+    }
+
+    fn encode(kind: &WatchEventType, object: &impl Serialize, out: &mut Vec<u8>) -> Result<()> {
+        let op: u8 = match kind {
             WatchEventType::Added => OP_ADDED,
             WatchEventType::Modified => OP_MODIFIED,
             WatchEventType::Deleted => OP_DELETED,
         };
-        let payload = serde_json::to_vec(&ev.resource).context("encode WatchEvent payload")?;
-        let body_len = 1 + 4 + payload.len();
-        let mut out = Vec::with_capacity(4 + body_len);
-        out.extend_from_slice(&(body_len as u32).to_le_bytes());
+        let payload = serde_json::to_vec(object).context("encode an object for the log")?;
+        let length = u32::try_from(1 + 4 + payload.len()).context("an object is too large")?;
+        out.extend_from_slice(&length.to_le_bytes());
         out.push(op);
-        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(length - 5).to_le_bytes());
         out.extend_from_slice(&payload);
-        Ok(out)
+        Ok(())
     }
 
     /// What begins with these bytes. A record that was cut off takes what it lacks
@@ -1355,7 +1276,15 @@ mod apiserver_persist {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::apiserver_log::ApiserverLog;
+        use crate::metrics::disk::Log;
         use cave_apiserver::resources::{Namespace, ObjectMeta};
+
+        fn encode_record(event: &WatchEvent) -> Result<Vec<u8>> {
+            let mut record = Vec::new();
+            encode(&event.event_type, &event.resource, &mut record)?;
+            Ok(record)
+        }
 
         fn ns_resource(name: &str) -> Resource {
             Resource::Namespace(Namespace {
@@ -1473,54 +1402,36 @@ mod apiserver_persist {
         /// returns when the log is complete.
         async fn logged<T>(
             dir: &Path,
-            store: ResourceStore,
+            store: impl Into<Arc<ResourceStore>>,
             work: impl AsyncFn(&ResourceStore) -> T,
         ) -> T {
-            let log = run_wal_writer(
-                dir.join("apiserver/wal.log"),
-                store.subscribe(),
-                Log::default(),
-            );
-            let log = tokio::spawn(log);
+            let store: Arc<ResourceStore> = store.into();
+            let log = ApiserverLog::open(dir, store.clone(), Log::default());
+            let log = log.await.unwrap();
             let result = work(&store).await;
-            drop(store); // The writer ends when it has written the last event.
-            log.await.unwrap().unwrap();
+            log.is_kept(store.version()).await.unwrap();
             result
         }
 
-        /// More has changed at once than the writer is told about.
+        /// More changes at once than the log is told of: they are on the disk
+        /// all the same.
         #[tokio::test]
-        async fn a_change_that_is_not_in_the_log_is_counted() {
+        async fn many_changes_at_once_are_there_after_a_restart() {
             let tmp = tempfile::TempDir::new().unwrap();
-            let (store, numbers) = (ResourceStore::new(), Log::default());
-            let log = tmp.path().join("apiserver/wal.log");
-            let writer = run_wal_writer(log.clone(), store.subscribe(), numbers.clone());
-            let made = 20_000;
-            for number in 0..made {
-                store.create(ns_resource(&format!("n{number}"))).unwrap();
-            }
-            drop(store);
-            writer.await.unwrap();
-            let log = std::fs::read(log).unwrap();
-            let written = crate::cluster_files::records(&log, what_is).bodies.len() as u64;
-            assert!(0 < written && written < made, "{written}");
-            assert_eq!(numbers.failures.get(), made - written);
-        }
-
-        /// Nothing is written in the whole run, and that is not a zero.
-        #[tokio::test]
-        async fn with_a_log_that_does_not_open_every_change_is_counted() {
-            let tmp = tempfile::TempDir::new().unwrap();
-            let (store, numbers) = (ResourceStore::new(), Log::default());
-            let log = tmp.path().join("apiserver/wal.log");
-            std::fs::create_dir_all(&log).unwrap();
-            let writer = run_wal_writer(log, store.subscribe(), numbers.clone());
-            for number in 0..3 {
-                store.create(ns_resource(&format!("n{number}"))).unwrap();
-            }
-            drop(store);
-            assert!(writer.await.is_err());
-            assert_eq!(numbers.failures.get(), 3);
+            let snapshot = tmp.path().join("apiserver/snapshot.json");
+            let kept = logged(tmp.path(), ResourceStore::new(), async |store| {
+                for i in 0..6000 {
+                    store.create(ns_resource(&format!("n-{i}"))).unwrap();
+                }
+                while !snapshot.exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                held(store)
+            });
+            let kept = tokio::time::timeout(std::time::Duration::from_secs(60), kept).await;
+            let restored = restore(tmp.path()).await.unwrap();
+            assert_eq!(restored.count("Namespace"), 6000);
+            assert_eq!(held(&restored), kept.expect("a snapshot is written"));
         }
 
         /// A committed entry is a change like any other: the log has it.
@@ -1532,12 +1443,9 @@ mod apiserver_persist {
                 kv: Arc::default(),
                 resources: Arc::default(),
             };
-            let log = tmp.path().join("apiserver/wal.log");
-            let log = tokio::spawn(run_wal_writer(
-                log,
-                targets.resources.subscribe(),
-                Log::default(),
-            ));
+            let resources = targets.resources.clone();
+            let log = ApiserverLog::open(tmp.path(), resources, Log::default());
+            let log = log.await.unwrap();
             for (index, phase) in [(1, "Active"), (2, "Terminating")] {
                 let mut resource = serde_json::to_value(ns_resource("applied")).unwrap();
                 resource["status"]["phase"] = phase.into();
@@ -1552,8 +1460,7 @@ mod apiserver_persist {
             }
             let before = held(&targets.resources);
             assert_eq!(before[0]["status"]["phase"], "Terminating");
-            drop(targets);
-            log.await.unwrap().unwrap();
+            log.is_kept(targets.resources.version()).await.unwrap();
 
             let restored = restore(tmp.path()).await.unwrap();
             assert_eq!(held(&restored), before);
@@ -1614,9 +1521,8 @@ mod apiserver_persist {
             assert!(last < version(&next));
         }
 
-        /// The log is written behind the store: what was given right before a
-        /// sudden end is in no file, but a client may have seen it. The writer
-        /// can be behind by as many events as the watch bus holds, 4096.
+        /// What was given right before a sudden end is in no file. The writer can
+        /// be behind by as many changes as the store remembers, 4096.
         #[tokio::test]
         async fn a_version_that_did_not_reach_the_disk_is_not_given_again() {
             let tmp = tempfile::TempDir::new().unwrap();

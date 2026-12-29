@@ -4,7 +4,7 @@
 //!
 //! Given a `GapEvent` + a per-crate context (parity ratio, unmapped
 //! modules), produce the prompt string the auto-port dispatcher
-//! submits to a [`crate::auto_port::TaskQueue`]. The prompt is
+//! submits to a `crate::auto_port::TaskQueue`. The prompt is
 //! plain text — pluggable backends (Qwen pump, Anthropic API)
 //! consume it directly without any wrapper format.
 

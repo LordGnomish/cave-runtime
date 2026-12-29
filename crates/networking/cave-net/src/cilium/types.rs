@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Pinned upstream Cilium release this batch tracks.
-pub const UPSTREAM_VERSION: &str = "v1.19.3";
+pub const UPSTREAM_VERSION: &str = "v1.20.6";
 
 /// Upstream repo (without the leading `https://github.com/`).
 pub const UPSTREAM_REPO: &str = "cilium/cilium";

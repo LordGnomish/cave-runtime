@@ -25,6 +25,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -336,73 +337,32 @@ def parse_behavioral(path: Path):
     """Read `[behavioral_parity]` + `[[upstream_test]]` entries and
     return per-status counts. Returns {} when they give no figure."""
     try:
-        text = path.read_text(encoding="utf-8")
+        manifest = tomllib.loads(path.read_text(encoding="utf-8"))
     except OSError:
         return {}
-    ported = partial = missing = total = 0
-    audit_scope = audit_at = None
-    in_entry = False
-    cur_status = None
-    in_bp = False
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("[[upstream_test]]"):
-            if in_entry and cur_status:
-                total += 1
-                if cur_status == "ported":
-                    ported += 1
-                elif cur_status == "partial":
-                    partial += 1
-                elif cur_status == "missing":
-                    missing += 1
-            in_entry = True
-            cur_status = None
-            in_bp = False
-            continue
-        if stripped.startswith("["):
-            if in_entry and cur_status:
-                total += 1
-                if cur_status == "ported":
-                    ported += 1
-                elif cur_status == "partial":
-                    partial += 1
-                elif cur_status == "missing":
-                    missing += 1
-                in_entry = False
-                cur_status = None
-            in_bp = stripped.startswith("[behavioral_parity]")
-            continue
-        if in_entry and stripped.startswith("status"):
-            m = re.match(r'status\s*=\s*"(\w+)"', stripped)
-            if m:
-                cur_status = m.group(1)
-        elif in_bp:
-            ms = re.match(r'audit_scope\s*=\s*"([^"]+)"', stripped)
-            if ms:
-                audit_scope = ms.group(1)
-            ma = re.match(r'audit_at\s*=\s*"([^"]+)"', stripped)
-            if ma:
-                audit_at = ma.group(1)
-    if in_entry and cur_status:
-        total += 1
-        if cur_status == "ported":
-            ported += 1
-        elif cur_status == "partial":
-            partial += 1
-        elif cur_status == "missing":
-            missing += 1
+    # Several tests of ours may follow parts of one test of the upstream. That is
+    # one test, and it is ported when all that is said of it is.
+    said = {}
+    for number, entry in enumerate(manifest.get("upstream_test", [])):
+        name = entry.get("upstream_name") or entry.get("upstream_test") or entry.get("upstream") or number
+        if entry.get("status"):
+            said.setdefault((entry.get("upstream_path"), name), set()).add(entry["status"])
+    total = len(said)
+    ported = sum(status == {"ported"} for status in said.values())
+    missing = sum(status == {"missing"} for status in said.values())
     # Nor is it one when nothing is named that is missing: then the list says what
     # was ported, and not how much of the upstream that is.
     if total < FEWEST_TESTS or ported == total:
         return {}
+    audit = manifest.get("behavioral_parity", {})
     return {
         "behavioral_parity": ported / total,
         "behavioral_ported": ported,
         "behavioral_total": total,
-        "behavioral_partial": partial,
+        "behavioral_partial": total - ported - missing,
         "behavioral_missing": missing,
-        "behavioral_audit_scope": audit_scope,
-        "behavioral_audit_at": audit_at,
+        "behavioral_audit_scope": audit.get("audit_scope"),
+        "behavioral_audit_at": audit.get("audit_at"),
     }
 
 

@@ -757,8 +757,8 @@ last_audit   = "2026-05-11"
 # Methodology — see crates/cave-scheduler/parity.manifest.toml head.
 
 [behavioral_parity]
-audit_scope = "labels/selector + fields/selector + namespacelifecycle + admission chain + limitranger + resourcequota (v1.36.0)"
-audit_at    = "2026-05-13"
+audit_scope = "fields/selector + limitranger + resourcequota (v1.36.0)"
+audit_at    = "2026-12-28"
 
 [[upstream_test]]
 upstream_path  = "staging/src/k8s.io/apimachinery/pkg/fields/selector_test.go"
@@ -802,7 +802,7 @@ notes          = "limit/request ratio > max → RatioExceeded error."
 
 [[upstream_test]]
 upstream_path  = "plugin/pkg/admission/resourcequota/admission_test.go"
-upstream_name  = "TestAdmissionIgnoresDelete"
+upstream_name  = "TestAdmitExceedQuotaLimit"
 cave_path      = "tests/upstream_port.rs"
 cave_test_name = "upstream_resource_quota_denies_when_used_plus_want_exceeds_hard"
 status         = "partial"
@@ -810,7 +810,7 @@ notes          = "used + want > hard → QuotaError::Exceeded."
 
 [[upstream_test]]
 upstream_path  = "plugin/pkg/admission/resourcequota/admission_test.go"
-upstream_name  = "TestAdmissionIgnoresDelete"
+upstream_name  = "TestAdmitBelowQuotaLimit"
 cave_path      = "tests/upstream_port.rs"
 cave_test_name = "upstream_resource_quota_allows_when_under_hard_limit"
 status         = "partial"

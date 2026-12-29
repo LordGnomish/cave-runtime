@@ -74,7 +74,7 @@ pub fn all() -> &'static [ScalerEntry] {
 }
 
 /// Render the catalog browser page. Permission-gated via
-/// [`Permission::KedaScalerCatalog`].
+/// `Permission::KedaScalerCatalog`.
 pub fn render(
     ctx: &crate::admin::permission::RequestCtx,
 ) -> Result<String, crate::admin::permission::AuthError> {

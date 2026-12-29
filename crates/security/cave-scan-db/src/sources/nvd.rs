@@ -3,7 +3,7 @@
 //! NIST NVD (CVE) feed parser.
 //!
 //! Accepts the upstream NVD JSON 1.1 schema subset — only the fields trivy-db
-//! ingests. Each entry has CVE id, descriptions[en], CVSS v3, references.
+//! ingests. Each entry has CVE id, `descriptions[en]`, CVSS v3, references.
 
 use crate::{Advisory, CvssV3, DbError, Result, Severity, Vulnerability};
 use serde::Deserialize;

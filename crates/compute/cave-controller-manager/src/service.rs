@@ -3,7 +3,7 @@
 //! Service controller — provisions external load balancers for
 //! `Service.spec.type == "LoadBalancer"` and finalises cleanup on delete.
 //!
-//! Upstream: [`pkg/controller/service`]. The full controller drives a
+//! Upstream: `pkg/controller/service`. The full controller drives a
 //! per-cloud `cloudprovider.LoadBalancer` interface; this scaffold isolates
 //! the type-dispatch and finaliser logic.
 
@@ -62,11 +62,6 @@ pub fn reconcile(
         return Ok(Reconcile::Create(1));
     }
     Ok(Reconcile::NoOp)
-}
-
-/// Stub: cloud-provider-specific LB attribute reconciliation. Not implemented.
-pub fn sync_lb_attributes(_spec: &ServiceSpec) -> Result<Reconcile, ControllerError> {
-    unimplemented!("cloud LB attribute sync — see cloudprovider.LoadBalancer.UpdateLoadBalancer")
 }
 
 #[allow(dead_code)]

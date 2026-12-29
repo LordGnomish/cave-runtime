@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! Keycloak Realm Admin CRUD — POST/GET/PUT/DELETE /admin/realms
 //!
-//! upstream: https://github.com/keycloak/keycloak/blob/v22.0.0/services/src/main/java/org/keycloak/services/resources/admin/RealmsAdminResource.java
+//! upstream: <https://github.com/keycloak/keycloak/blob/v22.0.0/services/src/main/java/org/keycloak/services/resources/admin/RealmsAdminResource.java>
 
 use axum::{
     Json, Router,

@@ -38,7 +38,7 @@ impl Lease {
 ///
 /// Optionally wired to a [`LocalStore`] via [`LeaseManager::with_store`].
 /// When wired, content-kind resources mark the store's in-use map on
-/// add and clear it on delete, blocking [`LocalStore::delete`] from
+/// add and clear it on delete, blocking `LocalStore::delete` from
 /// reaping leased blobs.
 pub struct LeaseManager {
     leases: Arc<RwLock<HashMap<String, Lease>>>,

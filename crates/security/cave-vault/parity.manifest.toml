@@ -474,8 +474,8 @@ reason       = "Client-activity tracking exists solely for Vault Enterprise lice
 # (2026-05-13 upstream-test-port batch).
 
 [behavioral_parity]
-audit_scope = "policy + token_store + audit + shamir + parseutil (openbao v2.0.0)"
-audit_at    = "2026-05-14"
+audit_scope = "acl + token_store (openbao v2.5.4)"
+audit_at    = "2026-12-28"
 
 [[upstream_test]]
 upstream_path  = "vault/acl_test.go"

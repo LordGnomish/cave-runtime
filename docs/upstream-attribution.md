@@ -84,7 +84,7 @@ projects by licence and names the files that are not ours.
 | `cave-logs` | [grafana/loki](https://github.com/grafana/loki) | v3.4.0 | AGPL-3.0 |
 | `cave-mesh` | [istio/istio](https://github.com/istio/istio) | 1.30.0 | Apache-2.0 |
 | `cave-metrics` | [prometheus/prometheus](https://github.com/prometheus/prometheus) | v3.3.0 | Apache-2.0 |
-| `cave-net` | [cilium/cilium](https://github.com/cilium/cilium) | v1.19.3 | Apache-2.0 |
+| `cave-net` | [cilium/cilium](https://github.com/cilium/cilium) | v1.20.6 | Apache-2.0 |
 | `cave-oncall` | [grafana/oncall](https://github.com/grafana/oncall) | v1.10.0 | AGPL-3.0 |
 | `cave-pam` | [gravitational/teleport](https://github.com/gravitational/teleport) | v17.0.4 | AGPL-3.0 |
 | `cave-permission` | [casbin/casbin](https://github.com/casbin/casbin) | v3.10.0 | Apache-2.0 |

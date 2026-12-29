@@ -40,7 +40,7 @@ non-infra crates.
 |---|:-:|---|---|---|--:|:-:|---|
 | `cave-admission` | ✓ | (CRD-only) | [link](https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/) | `scaffold` | 75 | P2 | Validating/mutating webhook lifecycle |
 | `cave-ai-obs` | ✓ | Langfuse | [link](https://langfuse.com/) | `scaffold` | 75 | P2 | LLM observability |
-| `cave-alerts` | ✓ | Alertmanager UI | [link](https://prometheus.io/docs/alerting/latest/clients/) | `partial` | 171 | P1 | Active alerts, silences |
+| `cave-alerts` | ✓ | Alertmanager UI | [link](https://prometheus.io/docs/alerting/latest/alertmanager/) | `partial` | 171 | P1 | Active alerts, silences |
 | `cave-apiserver` | ✓ | Kubernetes Dashboard (resources) | [link](https://github.com/kubernetes/dashboard) | `complete` | 887 | P0 | Generic API resource explorer |
 | `cave-artifacts` | ✓ | Pulp Web UI | [link](https://pulpproject.org/) | `partial` | 138 | P1 | Repository browser |
 | `cave-auth` | ✓ | Keycloak Admin Console | [link](https://www.keycloak.org/documentation) | `complete` | 789 | P1 | Realm / client / user management |
@@ -65,7 +65,7 @@ non-infra crates.
 | `cave-devlake` | ✓ | Apache DevLake UI | [link](https://devlake.apache.org/) | `scaffold` | 75 | P2 | Engineering metrics |
 | `cave-dns` | ✓ | (config-only) | [link](https://coredns.io/) | `scaffold` | 75 | P2 | CoreDNS is corefile-only |
 | `cave-docdb` | ✓ | MongoDB Compass (external) | [link](https://www.mongodb.com/products/tools/compass) | `partial` | 131 | P1 | Collection browser |
-| `cave-erp` | ✓ | ERPNext | [link](https://erpnext.com/) | `complete` | 797 | P1 | Full ERP UI |
+| `cave-erp` | ✓ | ERPNext | [link](https://frappe.io/erpnext) | `complete` | 797 | P1 | Full ERP UI |
 | `cave-etcd` | ✓ | etcdctl (CLI-only) | [link](https://etcd.io/docs/v3.5/op-guide/) | `complete` | 672 | P0 | etcd has no canonical UI; cave-side shows revision / KV stats |
 | `cave-forensics` | ✓ | Tetragon (CLI) | [link](https://tetragon.io/) | `scaffold` | 75 | P2 | CLI-first |
 | `cave-gateway` | ✓ | Kong Manager | [link](https://docs.konghq.com/) | `scaffold` | 75 | P2 | Plugin / route browser |
@@ -103,7 +103,7 @@ non-infra crates.
 | `cave-secrets` | ✓ | TruffleHog (CLI) | [link](https://trufflesecurity.com/trufflehog) | `scaffold` | 75 | P2 | CLI-first |
 | `cave-security` | ✓ | Falco (limited) | [link](https://falco.org/) | `scaffold` | 75 | P2 | Falcosidekick UI is partial |
 | `cave-slo` | ✓ | OpenSLO (spec) | [link](https://openslo.com/) | `partial` | 89 | P2 | Spec-first, no canonical UI |
-| `cave-store` | ✓ | MinIO Console | [link](https://min.io/docs/minio/linux/operations/minio-console.html) | `partial` | 137 | P1 | Bucket browser |
+| `cave-store` | ✓ | MinIO Console | [link](https://docs.min.io/aistor/administration/console/) | `partial` | 137 | P1 | Bucket browser |
 | `cave-streams` | ✓ | AKHQ / kafdrop (external) | [link](https://akhq.io/) | `complete` | 1020 | P1 | Kafka topic browser |
 | `cave-trace` | ✓ | Jaeger UI | [link](https://www.jaegertracing.io/) | `partial` | 136 | P1 | Trace search + flamegraph |
 | `cave-tracker` | ✓ | Linear / Plane | [link](https://linear.app/) | `partial` | 133 | P1 | Issue browser |

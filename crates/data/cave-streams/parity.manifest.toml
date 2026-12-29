@@ -699,13 +699,19 @@ note         = "BC crypto provider — Rust uses ring"
 # Methodology — see crates/cave-scheduler/parity.manifest.toml head.
 
 [behavioral_parity]
-audit_scope = "UnifiedLog + ProducerStateManager + GroupCoordinator/range+roundrobin (kafka 4.2.0)"
-audit_at    = "2026-05-13"
-
-# Honest "still missing" entries.
+audit_scope = "GroupMetadataManager/heartbeat + Connect: ConnectorsResource + StandaloneHerder + DistributedHerder (kafka 4.2.0)"
+audit_at    = "2026-12-28"
 
 # ── Batch 3 upstream tests (2026-05-14) ──────────────────────────────────────
 # Appended to the existing [behavioral_parity] audit.
+
+[[upstream_test]]
+upstream_path  = "group-coordinator/src/test/java/org/apache/kafka/coordinator/group/GroupMetadataManagerTest.java"
+upstream_name  = "GroupMetadataManagerTest/testHeartbeatIllegalGeneration"
+cave_path      = "tests/upstream_port_batch3.rs"
+cave_test_name = "upstream_group_coordinator_heartbeat_illegal_generation_errors"
+status         = "ported"
+notes          = "Wrong generation → StreamsError::IllegalGeneration."
 
 # ── Batch 4 (2026-05-14) — Kafka Connect REST admin API ──────────────────────
 
@@ -767,6 +773,30 @@ notes          = "Body name != config.name throws BadRequestException → 400 (c
 
 [[upstream_test]]
 upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/rest/resources/ConnectorsResourceTest.java"
+upstream_name  = "ConnectorsResourceTest/testDeleteConnector"
+cave_path      = "tests/upstream_port_batch4.rs"
+cave_test_name = "upstream_rest_delete_connector_returns_204_or_404"
+status         = "ported"
+notes          = "DELETE /connectors/{c} takes it out of the list."
+
+[[upstream_test]]
+upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/rest/resources/ConnectorsResourceTest.java"
+upstream_name  = "ConnectorsResourceTest/testDeleteConnectorNotFound"
+cave_path      = "tests/upstream_port_batch4.rs"
+cave_test_name = "upstream_rest_delete_connector_returns_204_or_404"
+status         = "ported"
+notes          = "DELETE of an unknown connector → 404 NotFound."
+
+[[upstream_test]]
+upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/rest/resources/ConnectorsResourceTest.java"
+upstream_name  = "ConnectorsResourceTest/testGetConnectorConfigConnectorNotFound"
+cave_path      = "tests/upstream_port_batch4.rs"
+cave_test_name = "upstream_rest_connector_status_present_or_none"
+status         = "partial"
+notes          = "An unknown connector has no status; the upstream asks for its config."
+
+[[upstream_test]]
+upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/rest/resources/ConnectorsResourceTest.java"
 upstream_name  = "ConnectorsResourceTest/testRestartConnectorAndTasksRequestAccepted"
 cave_path      = "tests/upstream_port_batch4.rs"
 cave_test_name = "upstream_rest_restart_connector_and_tasks_returns_202_accepted_with_state_info"
@@ -806,6 +836,14 @@ notes          = "duplicate name without allow_replace returns HerderError::Alre
 
 [[upstream_test]]
 upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/standalone/StandaloneHerderTest.java"
+upstream_name  = "StandaloneHerderTest/testTargetStates"
+cave_path      = "tests/upstream_port_batch4_connect.rs"
+cave_test_name = "upstream_standalone_pause_transitions_target_state"
+status         = "partial"
+notes          = "set_target_state(Paused) is kept; the upstream stops the connector too."
+
+[[upstream_test]]
+upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime/standalone/StandaloneHerderTest.java"
 upstream_name  = "StandaloneHerderTest/testRestartTask"
 cave_path      = "tests/upstream_port_batch4_connect.rs"
 cave_test_name = "upstream_standalone_restart_task_clears_failure_trace"
@@ -825,5 +863,5 @@ upstream_path  = "connect/runtime/src/test/java/org/apache/kafka/connect/runtime
 upstream_name  = "DistributedHerderTest/testJoinAssignment"
 cave_path      = "tests/upstream_port_batch4_connect.rs"
 cave_test_name = "upstream_distributed_first_member_becomes_leader"
-status         = "ported"
-notes          = "First member joining becomes leader; generation bumps to 1."
+status         = "partial"
+notes          = "The first member leads; the upstream has it start its connector and task too."

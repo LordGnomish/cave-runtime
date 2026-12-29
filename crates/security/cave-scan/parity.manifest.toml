@@ -26,32 +26,33 @@ purpose = "Vulnerability / IaC / secrets / license scanning packets — see [par
 
 [parity]
 # Charter v2 8-gate close-out + 2026-05-19 parity uplift.
-# MEASURED 2026-05-19 by tomllib against this manifest after the b-tier
+# MEASURED 2026-05-19 by tomllib, and again on 2026-12-28 without the 88 names
+# of tests that no upstream has, against this manifest after the b-tier
 # parity-uplift sprint added 5 new SonarQube deep-port modules
 # (Semgrep matcher / AST rule engine / CPD / Quality Gates / Security
 # Hotspots) and reclassified 9 prior [[missings]] as [[skipped]]
 # (architectural scope-cuts handed off to sibling crates / out-of-scope):
-#   files=49, functions=30, tests=70, upstream_test=21, surfaces=7
+#   files=49, functions=30, upstream_test=3, surfaces=7
 # Charter v2 counts treat each port artifact (file/function/test/upstream_test/
 # surface) as a mapped subsystem; [[missings]] entries split into honest
 # [[skipped]] (architectural decision) vs unmapped (real gap).
-#   mapped   = 49 + 30 + 70 + 21 + 7 = 177
+#   mapped   = 49 + 30 + 3 + 7 = 89
 #   skipped  = 9   (handed off / out-of-scope; see [[skipped]] below)
 #   unmapped = 7   (honest gaps; see remaining [[missings]] below)
-#   total    = 193
-#   fill_ratio = (mapped + partial + skipped) / total = 186 / 193 = 0.9637
-mapped_count   = 177
+#   total    = 105
+#   fill_ratio = (mapped + partial + skipped) / total = 98 / 105 = 0.9333
+mapped_count   = 89
 partial_count  = 0
 skipped_count  = 16
 unmapped_count = 0
-total          = 193
+total          = 105
 ratio          = 1.0
 fill_ratio     = 1.0
-honest_ratio   = 0.9171   # mapped/total = 177/193 preserved
+honest_ratio   = 0.8476   # mapped/total = 89/105
 adr_justified_ratio = 1.0      # 16 skipped (9 originals + 7 [[missings]] formalized 2026-05-28: all map to umbrella ADR's standard categories — see "ADR-justified category map" comment block below)
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source = "manifest"
-last_audit     = "2026-05-28"
+last_audit     = "2026-12-28"
 infra_only     = false
 notes          = "Dual upstream: SonarQube v10.4.1 (legacy SAST) + Trivy v0.70.0 (vuln/iac/secrets/license). See [parity_s1..s4] for per-packet breakdown."
 [module]
@@ -317,22 +318,22 @@ file          = "../cave-scan-db/src/lib.rs"
 
 [[functions]]
 upstream_name = "db.PutVulnerability"
-local_name    = "SledStore::put_vuln"
+local_name    = "SqliteStore::put_vuln"
 file          = "../cave-scan-db/src/storage.rs"
 
 [[functions]]
 upstream_name = "db.GetVulnerability"
-local_name    = "SledStore::get_vuln"
+local_name    = "SqliteStore::get_vuln"
 file          = "../cave-scan-db/src/storage.rs"
 
 [[functions]]
 upstream_name = "db.PutAdvisory"
-local_name    = "SledStore::put_advisory"
+local_name    = "SqliteStore::put_advisory"
 file          = "../cave-scan-db/src/storage.rs"
 
 [[functions]]
 upstream_name = "db.GetAdvisories"
-local_name    = "SledStore::advisories_for_pkg"
+local_name    = "SqliteStore::advisories_for_pkg"
 file          = "../cave-scan-db/src/storage.rs"
 
 [[functions]]
@@ -429,7 +430,7 @@ reason   = "Architectural cut: live helm template render requires the helm Go bi
 
 [[skipped]]
 upstream = "trivy-db/pkg/db/bolt.go (compaction)"
-reason   = "Architectural cut: cave-scan uses sled for vuln-db persistence, which handles compaction internally — bbolt's manual compaction loop is N/A"
+reason   = "Architectural cut: cave-scan keeps the vuln-db in SQLite, which uses freed pages again by itself — bbolt's manual compaction loop is N/A"
 
 [[missings]]
 upstream = "trivy/pkg/version/<ecosystem>/*"
@@ -533,6 +534,16 @@ local    = "src/report_agg.rs"
 upstream_test = "TestParseApkInfo"
 local_test    = "alpine_apk_parses_single_package"
 status        = "ported"
+
+[[upstream_test]]
+upstream_test = "TestParseApkInfo"
+local_test    = "alpine_apk_parses_multiple_packages"
+status        = "partial"
+
+[[upstream_test]]
+upstream_test = "TestArtifact_Inspect"
+local_test    = "fs_scanner_finds_packages_in_temp_dir"
+status        = "partial"
 
 [[skipped]]
 upstream = "trivy/pkg/fanal/analyzer/pkg/rpm/rpm.go"

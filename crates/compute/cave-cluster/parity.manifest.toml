@@ -20,12 +20,12 @@ url     = "https://github.com/kubernetes-sigs/cluster-api"
 # Reclassified out-of-scope upstream Cluster API v1.6.0 surface to [[skipped]]
 # per ADR-RUNTIME-PARITY-100-PCT-001 §5.
 #
-# Mapped: 76 items (83 until 2026-12-24; seven are unmapped now, each with its reason)
+# Mapped: 44 items (76 until 2026-12-28 with 32 names of tests that Cluster API does
+# not have, and 83 until 2026-12-24; seven are unmapped now, each with its reason)
 #   18 [[files]]     — all local src/*.rs files confirmed present and non-stub
 #   18 [[functions]] — key controller / utility fns confirmed in src/provisioner.rs,
 #                      src/rbac.rs, src/kubeconfig.rs, src/addons.rs,
 #                      src/version.rs
-#   32 [[tests]]     — test functions confirmed across src/*.rs modules
 #    8 [[surfaces]]  — HTTP routes confirmed in src/routes.rs
 #
 # Partial (1): portal_ui scaffold (status="scaffold", 75 LOC rendered pages)
@@ -47,19 +47,19 @@ url     = "https://github.com/kubernetes-sigs/cluster-api"
 #                                    cave-runtime responsibility, not per-crate)
 #   8. IPAM provider interface     → sub-component (delegated to cave-net IPAM module)
 #
-# fill_ratio = (76 + 1 + 8) / 92 = 0.9239
-# honest_ratio = 76 / 92 = 0.8261 (real port baseline, not inflated)
-mapped_count   = 76
+# fill_ratio = (44 + 1 + 8) / 60 = 0.8833
+# honest_ratio = 44 / 60 = 0.7333 (real port baseline, not inflated)
+mapped_count   = 44
 partial_count  = 1
 skipped_count  = 8
 unmapped_count = 7
-total          = 92
-fill_ratio     = 0.9239 # (mapped + partial + skipped) / total = 85/92 — 8 upstream surface areas scope-cut per ADR-RUNTIME-PARITY-100-PCT-001 §5
-honest_ratio   = 0.8261
-adr_justified_ratio = 0.9239
+total          = 60
+fill_ratio     = 0.8833 # (mapped + partial + skipped) / total = 53/60 — 8 upstream surface areas scope-cut per ADR-RUNTIME-PARITY-100-PCT-001 §5
+honest_ratio   = 0.7333
+adr_justified_ratio = 0.8833
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source = "manifest"
-last_audit  = "2026-12-24"
+last_audit  = "2026-12-28"
 infra_only  = false
 [module]
 name        = "cave-cluster"

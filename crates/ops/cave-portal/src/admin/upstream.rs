@@ -224,7 +224,7 @@ pub struct TrackerRow {
     pub cave_crate: String,
     pub category: String,
     pub adr_refs: Vec<String>,
-    /// 0.0 – 1.0 from the manifest's [parity] fill_ratio (preferred)
+    /// 0.0 – 1.0 from the manifest's `[parity] fill_ratio` (preferred)
     /// or the kernel heuristic. `-1.0` when no manifest report exists
     /// (rendered as text).
     pub parity_overall: f32,

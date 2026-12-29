@@ -95,10 +95,10 @@ The table is about the code of the crate. The server uses less of it: nothing
 listens for clients of Kafka or Pulsar, and registering a schema, asking for
 compatibility, making a connector and ACLs answer 501.
 
-Behavioral parity (selected wire-faithful tests): see
-`tests/upstream_port*.rs` (15 + 16 + 16 + 31 = 78 cases ported
-verbatim from Kafka 4.2.0 test suite) + `tests/connect_smt_extended.rs`
-(15 cases). 59/65 behavioral surfaces ported (90.77 %).
+Behavioral parity: `tests/upstream_port*.rs` and
+`tests/connect_smt_extended.rs` have tests of ours that go by Kafka 4.2.0.
+Those with a counterpart in its tests, 19 of them, are `[[upstream_test]]` in
+`parity.manifest.toml`: 16 follow it in full, three in part.
 
 ---
 

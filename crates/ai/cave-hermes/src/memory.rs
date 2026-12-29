@@ -12,7 +12,7 @@
 //!
 //! Upstream's MemoryManager has a hard single-provider rule (adding a
 //! second external provider is rejected with a warning). We enforce
-//! the same invariant in the runtime: [`HermesRuntime::memory`] holds
+//! the same invariant in the runtime: `HermesRuntime::memory` holds
 //! exactly one boxed provider.
 //!
 //! Context fencing (sanitising LLM responses that wrap recalled memory

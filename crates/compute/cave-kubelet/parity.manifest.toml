@@ -566,8 +566,8 @@ last_audit   = "2026-05-11"
 # Methodology — see crates/cave-scheduler/parity.manifest.toml head.
 
 [behavioral_parity]
-audit_scope = "prober/{worker,results} + preemption + lifecycle (v1.36.0)"
-audit_at    = "2026-05-13"
+audit_scope = "prober/worker + lifecycle + status + pleg (v1.36.0)"
+audit_at    = "2026-12-28"
 
 [[upstream_test]]
 upstream_path  = "pkg/kubelet/prober/worker_test.go"
