@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Ported in part from firecracker-microvm/firecracker, Apache-2.0: Copyright the authors of firecracker-microvm/firecracker
+// Ported in part from firecracker-microvm/firecracker, Apache-2.0: Copyright 2017-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. Portions Copyright 2017 The Chromium OS Authors. All rights reserved.
 // NOTICE: jailer params adapted from firecracker-microvm/firecracker
 // src/jailer/src/main.rs (Apache-2.0).
 //! Firecracker `jailer` — chroot wrapper around the VMM.

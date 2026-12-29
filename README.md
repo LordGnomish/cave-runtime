@@ -72,7 +72,7 @@ become root by it, and what does not work yet.
 
 **Paths on port 8080** come from 70 crates: `cave-admission`, `cave-ai-obs`, `cave-alerts`, `cave-apiserver`, `cave-artifacts`, `cave-auth`, `cave-backup`, `cave-certs`, `cave-changelog`, `cave-chaos`, `cave-chat`, `cave-cluster`, `cave-compliance`, `cave-container-scan`, `cave-cost`, `cave-cost-alloc`, `cave-cri`, `cave-crm`, `cave-dashboard`, `cave-dast`, `cave-deploy`, `cave-devlake`, `cave-dns`, `cave-docdb`, `cave-docs`, `cave-docs-site`, `cave-erp`, `cave-etcd`, `cave-flags`, `cave-forensics`, `cave-gateway`, `cave-gitops-config`, `cave-incidents`, `cave-infra`, `cave-kamaji`, `cave-kubelet`, `cave-lint`, `cave-llm-gateway`, `cave-logs`, `cave-mesh`, `cave-metrics`, `cave-net`, `cave-oncall`, `cave-pam`, `cave-pii`, `cave-pipelines`, `cave-policy`, `cave-portal`, `cave-profiler`, `cave-rdbms`, `cave-rdbms-operator`, `cave-rollouts`, `cave-runbook`, `cave-sbom`, `cave-scaffold`, `cave-scan`, `cave-scheduler`, `cave-secrets`, `cave-security`, `cave-sign`, `cave-slo`, `cave-status`, `cave-store`, `cave-streams`, `cave-trace`, `cave-tracker`, `cave-uptime`, `cave-vault`, `cave-vulns`, `cave-workflows`.
 
-**In the program, without paths of their own**, are `cave-acme`, `cave-cloud-controller-manager`, `cave-controller-manager`, `cave-core`, `cave-db`, `cave-kernel`, `cave-kube-proxy`, `cave-upstream`, `cave-upstream-watchd`.
+**In the program, without paths of their own**, are `cave-acme`, `cave-cloud-controller-manager`, `cave-controller-manager`, `cave-core`, `cave-db`, `cave-kernel`, `cave-kube-proxy`, `cave-rights`, `cave-upstream`, `cave-upstream-watchd`.
 
 **Programs of their own** are `cave-autopilot`, `cavectl` (`cave-cli`), `cave-llm-tracker`, `cave-local-llm`, `cave-local-llm-daemon` (`cave-local-llm`), `cave-runtime-tracker`.
 
@@ -129,7 +129,7 @@ named upstream version — `mapped + partial + skipped` (with `scope_cuts`
 justification) over total entities. The aggregate is recomputed by
 [`scripts/build-parity-index.py`](scripts/build-parity-index.py) into
 [`docs/parity/parity-index.json`](docs/parity/parity-index.json) and surfaced
-live in the portal at `/admin/parity`.
+live in the portal at `/admin/compliance`.
 
 > If a crate claims 0.95, that means 95% of the upstream's named subsystems
 > are either mapped (real code + tests) or declared skipped with rationale
@@ -284,6 +284,6 @@ Agreement.
 
 ## Status
 
-Pre-v1. Live module status: `/admin/parity` on a running portal, sourced
+Pre-v1. Live module status: `/admin/compliance` on a running portal, sourced
 from `parity.manifest.toml` + `tests/parity_self_audit.rs` + test counts.
 Snapshot: [docs/parity/parity-index.json](docs/parity/parity-index.json).

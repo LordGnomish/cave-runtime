@@ -2,7 +2,7 @@
 
 **Audit date**: 2026-05-19
 **Primary upstream**: `FerretDB/FerretDB @ v2.0.0` (Apache-2.0, Go)
-**Wire-spec upstream**: `mongodb/mongo @ r7.0.0` (SSPL-1.0) — *its public manual only, the source is not opened*
+**Wire-spec upstream**: `mongodb/mongo @ r7.0.0` (SSPL-1.0) — *its public manual, not the source; see the head of the manifest*
 **Crate root**: `crates/cave-docdb/`
 
 ## Scope

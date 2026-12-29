@@ -3,7 +3,7 @@
 //! The controllers as they run: each watches the objects it is responsible
 //! for and writes what is missing.
 //!
-//! All of them share one local copy of every resource ([`Ctx`]). The answers
+//! All of them share one local copy of every resource (`Ctx`). The answers
 //! to their own writes go into that copy at once, so a controller never acts
 //! on a state from before its last write; that does the job of the
 //! expectations of upstream. The types are those of `k8s-openapi`, the rules

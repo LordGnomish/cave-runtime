@@ -169,18 +169,19 @@ pub struct CrateCompliance {
     /// `None` mirrors `portal_ui_status = None`.
     #[serde(default)]
     pub portal_ui_score: Option<u8>,
-    /// Behavioral-parity ratio (0.0..=1.0) — fraction of `[[upstream_test]]`
-    /// entries with `status = "ported"` over the total declared in the
-    /// manifest. `None` when the crate has no `[[upstream_test]]` block.
+    /// Behavioral-parity ratio (0.0..=1.0) — how many of the tests of the
+    /// upstream that the manifest names in `[[upstream_test]]` are `ported`.
+    /// Several entries for one test count as one. `None` when there is no
+    /// figure, see `scripts/build-parity-index.py`.
     /// Added 2026-05-13 by the upstream-test-port batch — measures
     /// whether the cave reimpl actually ports upstream tests, not just
     /// the surface shape (which `parity_ratio` already covers).
     #[serde(default)]
     pub behavioral_parity: Option<f64>,
-    /// Count of `[[upstream_test]]` entries with `status = "ported"`.
+    /// The tests of the upstream that are named and `ported`.
     #[serde(default)]
     pub behavioral_ported: Option<u32>,
-    /// Total `[[upstream_test]]` entries declared in the manifest.
+    /// All tests of the upstream that are named.
     #[serde(default)]
     pub behavioral_total: Option<u32>,
     /// `[behavioral_parity].audit_scope` — short description of which
@@ -2064,7 +2065,7 @@ pub fn render_with_view_at(
                     )
                 }
                 (false, None) => format!(
-                    r#"<span class="px-2 py-1 rounded bg-gray-100 text-gray-500" title="no [[upstream_test]] block in parity.manifest.toml">—</span>"#,
+                    r#"<span class="px-2 py-1 rounded bg-gray-100 text-gray-500" title="too few tests of the upstream are named in parity.manifest.toml for a figure">—</span>"#,
                 ),
             };
             let portal_ui_html = match (c.infra_only, c.portal_ui_score.as_ref()) {

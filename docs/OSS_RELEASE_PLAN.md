@@ -90,7 +90,7 @@ git commit -m "feat: Cave Runtime — sovereign cloud OS in Rust (initial OSS re
 
 What the program does not do yet is not said of it: see [What runs
 today](../README.md#what-runs-today). That holds for healing itself, three
-copies of everything, post-quantum handshakes, and ports for Kafka and Pulsar.
+copies of everything, post-quantum certificates, and ports for Kafka and Pulsar.
 
 ---
 

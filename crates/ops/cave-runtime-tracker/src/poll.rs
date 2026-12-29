@@ -6,7 +6,7 @@
 //!
 //! `poll_all` is generic over [`ReleaseFetcher`] so the whole pass runs
 //! offline and deterministically under test with a fake fetcher; the
-//! binary wires in the live [`GithubFetcher`].
+//! binary wires in the live `GithubFetcher`.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

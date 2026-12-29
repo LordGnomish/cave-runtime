@@ -1103,9 +1103,14 @@ given to the user of the program first.
 
 ### After a restart
 
-A cluster has the last value of every key in etcd after a restart, after a
-`kill -9` as well: 2379 answers a change when it is on the disk. If it cannot be
-written there, the answer is a 500 that says so.
+A cluster has the last value of every key in etcd and every object of the apiserver
+after a restart, after a `kill -9` as well: 2379, 6443 and 8080 answer a change when
+it is on the disk, and a watch on 6443 hears of it then. If it cannot be written
+there, the answer is a 500 that says so.
+
+Every change waits for the disk, and those that come at the same time wait
+together. On a disk that takes 20 ms for a sync one client made 40 objects a second,
+and fifty clients made about 1000 together, with a debug build.
 
 The leases of etcd are there as well, and the whole time of each begins anew.
 
@@ -1113,17 +1118,17 @@ The leases of etcd are there as well, and the whole time of each begins anew.
 |---|---|
 | `etcd/snapshot.bin` | every key and lease, and the users and roles of etcd; written at every start, every minute, at the end, and with every change of the users and roles |
 | `etcd/wal.log` | every change of a key. It grows, and nothing makes it shorter |
-| `apiserver/snapshot.json`, `apiserver/wal.log` | the same for the objects of the apiserver. If more than 4096 changes wait at once, this log lacks some; the next snapshot has them |
+| `apiserver/snapshot.json`, `apiserver/wal.log` | the same for the objects of the apiserver. If more than 4096 changes or 64 MiB wait at once, a snapshot is written instead, and this log lacks them |
 | `*.kept-1`, `*.kept-2` … | a snapshot that a start has gone through the whole log over, if anything in it was different afterwards |
 | `*.cut-1`, `*.cut-2` … | what a start has cut off the end of a log because it was no whole record |
 
 Nothing reads or removes the last two. A line with `WARN` names each of them when
 it is written.
 
-An end by SIGTERM keeps everything. After a `kill -9` the last objects of the
-apiserver can be missing, which answers before it writes. The users and roles of
-etcd are saved like keys. A transaction in etcd, or a delete of several keys, that
-was being written and has no answer yet is there as a whole or not at all.
+An end by SIGTERM keeps everything, and after a `kill -9` everything that was answered is
+there, the users and roles of etcd as well. A transaction in etcd, or a delete of
+several keys, that was being written and has no answer yet is there as a whole or not
+at all.
 
 A copy of these files is a backup, also one that is made while the cluster runs.
 
@@ -1266,6 +1271,7 @@ As the Kubernetes ecosystem matures—particularly with features like Karpenter,
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
+| 2.6 | 2026-12-24 | Platform Team | §4.13: the apiserver answers when a change is on the disk |
 | 2.5 | 2026-12-23 | Platform Team | §4.13: a copy before an update, what the first start does, and which files it keeps |
 | 2.4 | 2026-12-23 | Platform Team | §4.13: before going back to an older version |
 | 2.3 | 2026-12-23 | Platform Team | §4.13: what is there after a restart and after an update |

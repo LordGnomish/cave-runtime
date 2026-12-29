@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-// Ported in part from backstage/backstage, Apache-2.0: Copyright the authors of backstage/backstage
+// Ported in part from backstage/backstage, Apache-2.0: Copyright 2020 The Backstage Authors
 //! Catalog permission constants — port from @backstage/catalog-backend
 //!
 //! Upstream: backstage/plugins/catalog-backend/src/permissions.ts

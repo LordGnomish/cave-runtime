@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! REST API routes — etcd v3 API compatible.
 //!
-//! Each route is in [`routes`] with the rule for who may use it, and
+//! Each route is in `routes` with the rule for who may use it, and
 //! [`create_router`] puts that rule in front of its handler.
 
 use crate::auth::{end_of, Caller, Judge};

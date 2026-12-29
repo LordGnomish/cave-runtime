@@ -100,6 +100,10 @@ class Lists(unittest.TestCase):
             ("packaging/upstreams.toml", "AGPL-3.0-or-later", "MIT", "is under AGPL-3.0 in the manifest"),
             ("crates/ops/cave-a/parity.manifest.toml", 'version = "v2"', "", "two/second has no version"),
             ("crates/ops/cave-a/src/lib.rs", ONE, "", "src/lib.rs: says that it is ported and has no line"),
+            ("crates/ops/cave-a/src/lib.rs", ONE + "//! Line-port of first.", "//! We port\n//! the shape of it.",
+             "src/lib.rs: says that it is ported and has no line"),
+            ("crates/ops/cave-a/src/lib.rs", "//! Line-port of first.", "//! Source: two/second@v2 a.go",
+             "src/lib.rs: names two/second as its source and has no line"),
             ("crates/ops/cave-a/src/lib.rs", "Copyright One", "Copyright 1", "has another licence or copyright"),
             ("crates/ops/cave-a/src/lib.rs", "one/first,", "one/none,", "one/none is not in"),
             ("crates/ops/cave-a/parity.manifest.toml", '"ported"', '"reimplemented"', "and 1 files below src/"),
@@ -128,6 +132,29 @@ class Lists(unittest.TestCase):
             "//! the host and the port of `Host`", "/// every port of the server", 'let a = "Port of call";',
         ):
             self.assertFalse(attribution.SAYS_PORTED.search(text), text)
+
+    def test_a_port_said_with_a_verb(self):
+        for text in (
+            "//! Bot.\n//! Ports OnCall's Slack bot: routing.", "//! Upstream walks a queue. We\n//! port the same state machine.",
+            "/// Out of scope\n/// for this port: the lease.", "//! These assertions port upstream behaviors.",
+            "//! KEDA CRD schema, ported field-by-field.", "//! the pure-function\n//! reducer port of the Argo core",
+        ):
+            self.assertTrue(attribution.PORTS.search(attribution.paragraphs(text)), text)
+        for text in (
+            "/// Ports of a service.", "/// Ports that were free a moment ago.", "//! What asks this port, and\n//! the port of the node.",
+            'let a = "We port the shape"; // of it', "//! Free ports\n\nlet a = 1;\n// the next", "/// These ports are open.",
+        ):
+            self.assertFalse(attribution.PORTS.search(attribution.paragraphs(text)), text)
+
+    def test_a_part_with_another_licence_is_no_project_more(self):
+        write(self.root, "packaging/upstreams.toml",
+              PROJECTS + '\n["one/first/old"]\nlicense = "BSD-2-Clause"\ncopyright = "Copyright Zero"\n')
+        write(self.root, "crates/ops/cave-a/src/old.rs",
+              LINE.format("one/first/old, BSD-2-Clause: Copyright Zero") + "//! Source: one/first@v1 old/a.c\n")
+        self.assertEqual(self.run_it(), (0, "wrote NOTICE\nwrote CREDITS.md\nwrote docs/upstream-attribution.md\n"))
+        self.assertIn("Projects: 2\n", self.text("NOTICE"))
+        self.assertIn("BSD-2-Clause:\n  - one/first/old\n      Copyright Zero\n", self.text("NOTICE"))
+        self.assertIn("| cave-a | one/first, two/second, one/first/old | ported in part | 2 | 1 |\n", self.text("CREDITS.md"))
 
     def test_a_project_that_went_before_is_named(self):
         found = attribution.upstreams({"upstream": {

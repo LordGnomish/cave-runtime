@@ -31,7 +31,7 @@ attribution split.
 
 For a per-day / per-crate / per-author live breakdown see the
 attribution dashboard in the running portal at
-`/api/portal/admin/contributions` once the runtime is live.
+`/admin/contributions` once the runtime is live.
 
 ## Upstream credits — projects Cave Runtime mirrors
 
@@ -58,7 +58,8 @@ Runtime's own code is **AGPL-3.0-or-later** (see [LICENSE](LICENSE) and
 - [cloudnative-pg/cloudnative-pg](https://github.com/cloudnative-pg/cloudnative-pg) — operator pattern
 - [pgbouncer/pgbouncer](https://github.com/pgbouncer/pgbouncer) — connection pooling
 - [FerretDB/FerretDB](https://github.com/FerretDB/FerretDB) — documents over PostgreSQL. The protocol of
-  MongoDB comes from its public manual; the source of its server is not opened
+  MongoDB is to come from its public manual and not from the source of its server;
+  the [manifest](crates/data/cave-docdb/parity.manifest.toml) says what is known
 - [valkey-io/valkey](https://github.com/valkey-io/valkey) — RESP2/3 protocol
 - [apache/iceberg-rust](https://github.com/apache/iceberg-rust) — table format
 - [apache/datafusion](https://github.com/apache/datafusion) — query engine
@@ -89,8 +90,8 @@ Runtime's own code is **AGPL-3.0-or-later** (see [LICENSE](LICENSE) and
 - **Sovereign cloud providers** — the existence of independent, non-hyperscaler IaaS motivated the architecture (see public ADR-001)
 
 The full list of tracked upstreams is in
-`crates/ops/cave-upstream/src/projects.rs`; the running runtime exposes it at
-`/api/portal/upstream`.
+`crates/ops/cave-upstream/src/projects.rs`; the running runtime shows it at
+`/admin/upstream`.
 
 ## Frameworks & tooling acknowledgements
 
@@ -115,52 +116,57 @@ files; [docs/upstream-attribution.md](docs/upstream-attribution.md) has the
 versions, and [NOTICE](NOTICE) the licences and copyrights.
 
 - **ported in part**: files of the crate say that they are ported from the source
-  of the project, or made after a part of it. Each has a line with the project,
-  its licence and its copyright.
+  of the project, or name it as their source. Each has a line with the project, its
+  licence and its copyright. A part with another licence than the rest of its
+  project has a name of its own, like `cilium/cilium/bpf`.
 - **written anew**: no file of the program says so. The crate is made to behave
   like the project. Whether its author had read the source is not written down
   anywhere, so this is no promise of a clean room. Tests may be ported.
+
+The numbers count the files with such a line. Many more files name one of the
+project that they follow, as in `Mirrors pkg/...` or `upstream: ...`. That does not
+say whether anything was taken from it, and they are not counted.
 
 <!-- written by scripts/attribution.py, from here -->
 
 | Crate | Projects | Method | Ported files | of tests |
 |---|---|---|---|---|
-| cave-acme | smallstep/certificates | written anew | 0 | 0 |
+| cave-acme | smallstep/certificates | written anew | 0 | 1 |
 | cave-admission | kubernetes/kubernetes | written anew | 0 | 0 |
 | cave-ai-obs | langfuse/langfuse | written anew | 0 | 0 |
 | cave-alerts | prometheus/alertmanager | ported in part | 1 | 1 |
 | cave-apiserver | kubernetes/kubernetes, kubernetes-sigs/structured-merge-diff | ported in part | 7 | 2 |
-| cave-artifacts | pulp/pulpcore, goharbor/harbor, sonatype/nexus-public, pulp/pulp_ansible, pulp/pulp_container, pulp/pulp_deb, pulp/pulp_file, pulp/pulp_maven, pulp/pulp_python, pulp/pulp_rpm, sigstore/cosign | ported in part | 57 | 0 |
-| cave-auth | keycloak/keycloak, webauthn4j/webauthn4j | ported in part | 102 | 3 |
-| cave-backup | vmware-tanzu/velero | ported in part | 2 | 0 |
+| cave-artifacts | pulp/pulpcore, goharbor/harbor, sonatype/nexus-public, pulp/pulp_ansible, pulp/pulp_container, pulp/pulp_deb, pulp/pulp_file, pulp/pulp_maven, pulp/pulp_python, pulp/pulp_rpm, sigstore/cosign | ported in part | 58 | 0 |
+| cave-auth | keycloak/keycloak, webauthn4j/webauthn4j | ported in part | 103 | 3 |
+| cave-backup | vmware-tanzu/velero | ported in part | 3 | 0 |
 | cave-bench | aquasecurity/kube-bench, kubescape/kubescape | ported in part | 6 | 0 |
-| cave-cache | valkey-io/valkey, redis/redis | ported in part | 1 | 1 |
+| cave-cache | valkey-io/valkey, redis/redis | ported in part | 6 | 1 |
 | cave-cdc | debezium/debezium-server | written anew | 0 | 0 |
 | cave-certs | cert-manager/cert-manager | ported in part | 2 | 2 |
 | cave-changelog | twisted/towncrier | written anew | 0 | 0 |
 | cave-chaos | chaos-mesh/chaos-mesh | written anew | 0 | 0 |
 | cave-chat | danny-avila/LibreChat | ported in part | 2 | 2 |
-| cave-cilium | cilium/cilium | ported in part | 4 | 0 |
-| cave-cli | keycloak/keycloak, webauthn4j/webauthn4j | ported in part | 2 | 0 |
+| cave-cilium | cilium/cilium, cilium/cilium/bpf, cilium/ebpf | ported in part | 7 | 1 |
+| cave-cli | keycloak/keycloak, webauthn4j/webauthn4j | ported in part | 5 | 0 |
 | cave-cloud-controller-manager | kubernetes/kubernetes | ported in part | 2 | 0 |
 | cave-cluster | kubernetes-sigs/cluster-api | written anew | 0 | 0 |
 | cave-compliance | open-policy-agent/gatekeeper | written anew | 0 | 0 |
 | cave-container-scan | aquasecurity/trivy | ported in part | 1 | 1 |
 | cave-controller-manager | kubernetes/kubernetes | ported in part | 1 | 2 |
 | cave-core | etcd-io/etcd, prometheus/prometheus | ported in part | 1 | 0 |
-| cave-cost | opencost/opencost | written anew | 0 | 0 |
+| cave-cost | opencost/opencost | written anew | 0 | 1 |
 | cave-cost-alloc | opencost/opencost | written anew | 0 | 1 |
-| cave-cri | containerd/containerd, opencontainers/runc | ported in part | 4 | 1 |
-| cave-crm | twentyhq/twenty | ported in part | 3 | 0 |
+| cave-cri | containerd/containerd, opencontainers/runc | ported in part | 5 | 1 |
+| cave-crm | twentyhq/twenty | ported in part | 5 | 0 |
 | cave-crossplane | crossplane/crossplane | ported in part | 1 | 1 |
-| cave-dashboard | grafana/grafana | written anew | 0 | 0 |
-| cave-dast | zaproxy/zaproxy, Grunny/zap-cli, zaproxy/zap-extensions | ported in part | 29 | 0 |
+| cave-dashboard | grafana/grafana | ported in part | 2 | 0 |
+| cave-dast | zaproxy/zaproxy, Grunny/zap-cli, zaproxy/zap-extensions, zaproxy/zaproxy/org.parosproxy | ported in part | 29 | 0 |
 | cave-datafusion | apache/datafusion | ported in part | 1 | 1 |
-| cave-deploy | argoproj/argo-cd | ported in part | 2 | 0 |
+| cave-deploy | argoproj/argo-cd | ported in part | 2 | 1 |
 | cave-desktop | zed-industries/zed | written anew | 0 | 0 |
 | cave-devlake | apache/incubator-devlake | written anew | 0 | 0 |
 | cave-dns | coredns/coredns, miekg/dns | written anew | 0 | 0 |
-| cave-docdb | FerretDB/FerretDB | written anew | 0 | 0 |
+| cave-docdb | FerretDB/FerretDB | ported in part | 2 | 0 |
 | cave-docs | backstage/backstage | written anew | 0 | 0 |
 | cave-erp | frappe/erpnext | written anew | 0 | 0 |
 | cave-etcd | etcd-io/etcd | ported in part | 2 | 1 |
@@ -169,17 +175,17 @@ versions, and [NOTICE](NOTICE) the licences and copyrights.
 | cave-forensics | cilium/tetragon | ported in part | 1 | 0 |
 | cave-gateway | Kong/kong, gravitee-io/gravitee-api-management | ported in part | 1 | 0 |
 | cave-gitleaks | gitleaks/gitleaks | ported in part | 2 | 0 |
-| cave-gitops-config | argoproj/argo-cd | ported in part | 1 | 1 |
+| cave-gitops-config | argoproj/argo-cd | ported in part | 1 | 2 |
 | cave-ha | etcd-io/etcd | written anew | 0 | 0 |
-| cave-hermes | NousResearch/hermes-agent | ported in part | 3 | 0 |
+| cave-hermes | NousResearch/hermes-agent | ported in part | 7 | 0 |
 | cave-iceberg | apache/iceberg-rust | ported in part | 1 | 1 |
 | cave-identity | spiffe/spire, spiffe/go-spiffe | ported in part | 17 | 0 |
 | cave-incidents | grafana/oncall | ported in part | 2 | 3 |
 | cave-infra | hashicorp/terraform | written anew | 0 | 0 |
-| cave-kamaji | clastix/kamaji | ported in part | 3 | 0 |
-| cave-karpenter | kubernetes-sigs/karpenter | ported in part | 3 | 2 |
+| cave-kamaji | clastix/kamaji | ported in part | 4 | 0 |
+| cave-karpenter | kubernetes-sigs/karpenter | ported in part | 4 | 2 |
 | cave-keda | kedacore/keda | ported in part | 8 | 3 |
-| cave-knative | knative/serving, knative/eventing | ported in part | 2 | 0 |
+| cave-knative | knative/serving, knative/eventing | ported in part | 6 | 0 |
 | cave-kube-proxy | kubernetes/kubernetes | written anew | 0 | 0 |
 | cave-kubelet | kubernetes/kubernetes | ported in part | 2 | 3 |
 | cave-kubevirt | kubevirt/kubevirt | ported in part | 1 | 0 |
@@ -187,24 +193,24 @@ versions, and [NOTICE](NOTICE) the licences and copyrights.
 | cave-lint | SonarSource/sonarqube | written anew | 0 | 0 |
 | cave-llm-gateway | BerriAI/litellm | written anew | 0 | 0 |
 | cave-local-llm | ollama/ollama | written anew | 0 | 0 |
-| cave-logs | grafana/loki | written anew | 0 | 0 |
-| cave-mesh | istio/istio | ported in part | 2 | 1 |
-| cave-metrics | prometheus/prometheus | ported in part | 1 | 0 |
-| cave-net | cilium/cilium | ported in part | 3 | 1 |
-| cave-oncall | grafana/oncall | written anew | 0 | 0 |
+| cave-logs | grafana/loki | ported in part | 2 | 0 |
+| cave-mesh | istio/istio | ported in part | 2 | 2 |
+| cave-metrics | prometheus/prometheus | ported in part | 4 | 0 |
+| cave-net | cilium/cilium, cilium/cilium/bpf | ported in part | 11 | 1 |
+| cave-oncall | grafana/oncall | ported in part | 3 | 0 |
 | cave-pam | gravitational/teleport | ported in part | 1 | 1 |
 | cave-permission | casbin/casbin, backstage/backstage | ported in part | 5 | 5 |
 | cave-pii | microsoft/presidio | written anew | 0 | 1 |
-| cave-pipelines | tektoncd/pipeline | ported in part | 1 | 0 |
-| cave-pki | smallstep/certificates | written anew | 0 | 0 |
+| cave-pipelines | tektoncd/pipeline | ported in part | 1 | 1 |
+| cave-pki | smallstep/certificates | written anew | 0 | 1 |
 | cave-policy | open-policy-agent/opa, open-policy-agent/gatekeeper, kyverno/kyverno | ported in part | 2 | 1 |
-| cave-portal | backstage/backstage, DefectDojo/django-DefectDojo, kedacore/keda, keycloak/keycloak | ported in part | 28 | 0 |
+| cave-portal | backstage/backstage, DefectDojo/django-DefectDojo, kedacore/keda, keycloak/keycloak | ported in part | 36 | 0 |
 | cave-portal-api | backstage/backstage | written anew | 0 | 0 |
 | cave-portal-web | backstage/backstage | written anew | 0 | 0 |
-| cave-profiler | grafana/pyroscope | written anew | 0 | 0 |
+| cave-profiler | grafana/pyroscope | written anew | 0 | 1 |
 | cave-rdbms | postgres/postgres | written anew | 0 | 0 |
 | cave-rdbms-operator | cloudnative-pg/cloudnative-pg, pgbouncer/pgbouncer | ported in part | 1 | 0 |
-| cave-registry | distribution/distribution | written anew | 0 | 0 |
+| cave-registry | distribution/distribution | written anew | 0 | 1 |
 | cave-rollouts | argoproj/argo-rollouts | written anew | 0 | 0 |
 | cave-sandbox | google/gvisor, kata-containers/kata-containers, firecracker-microvm/firecracker, opencontainers/runtime-spec | ported in part | 11 | 0 |
 | cave-sbom | DependencyTrack/dependency-track | ported in part | 33 | 0 |
@@ -213,21 +219,21 @@ versions, and [NOTICE](NOTICE) the licences and copyrights.
 | cave-scan-db | aquasecurity/trivy-db, aquasecurity/trivy | ported in part | 11 | 2 |
 | cave-scheduler | kubernetes/kubernetes | ported in part | 1 | 2 |
 | cave-search | manticoresoftware/manticoresearch | written anew | 0 | 0 |
-| cave-secrets | trufflesecurity/trufflehog | ported in part | 2 | 2 |
+| cave-secrets | trufflesecurity/trufflehog | ported in part | 3 | 2 |
 | cave-security | falcosecurity/falco, aquasecurity/trivy | ported in part | 1 | 1 |
 | cave-sign | sigstore/cosign, sigstore/sigstore | ported in part | 1 | 0 |
 | cave-slo | nobl9/nobl9-go | written anew | 0 | 0 |
-| cave-status | louislam/uptime-kuma | written anew | 0 | 0 |
+| cave-status | louislam/uptime-kuma | written anew | 0 | 1 |
 | cave-store | minio/minio | written anew | 0 | 0 |
-| cave-streams | apache/kafka, apache/pulsar | ported in part | 21 | 3 |
+| cave-streams | apache/kafka, apache/pulsar | ported in part | 22 | 5 |
 | cave-techdocs | backstage/backstage | ported in part | 7 | 0 |
-| cave-trace | jaegertracing/jaeger | ported in part | 1 | 0 |
+| cave-trace | jaegertracing/jaeger | ported in part | 1 | 1 |
 | cave-tracing | jaegertracing/jaeger | written anew | 0 | 0 |
 | cave-tracker | makeplane/plane | written anew | 0 | 0 |
 | cave-uptime | louislam/uptime-kuma | ported in part | 1 | 1 |
-| cave-vault | openbao/openbao, external-secrets/external-secrets, bitnami-labs/sealed-secrets | ported in part | 2 | 1 |
-| cave-vulns | DefectDojo/django-DefectDojo, DependencyTrack/dependency-track | ported in part | 1 | 0 |
-| cave-workflows | argoproj/argo-workflows | written anew | 0 | 0 |
+| cave-vault | openbao/openbao, external-secrets/external-secrets, bitnami-labs/sealed-secrets | ported in part | 3 | 1 |
+| cave-vulns | DefectDojo/django-DefectDojo, DependencyTrack/dependency-track | ported in part | 22 | 1 |
+| cave-workflows | argoproj/argo-workflows | written anew | 0 | 1 |
 
 Our own, after no other project: cave-db, cave-docs-site, cave-ebpf-common, cave-kernel, cave-ledger, cave-llm-tracker, cave-runbook, cave-runtime, cave-runtime-tracker, cave-upstream, cave-upstream-watchd.
 

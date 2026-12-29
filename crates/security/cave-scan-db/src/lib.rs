@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Ported in part from aquasecurity/trivy-db, Apache-2.0: Copyright the authors of aquasecurity/trivy-db
+// Ported in part from aquasecurity/trivy-db, Apache-2.0: Copyright 2019-2020 Aqua Security Software Ltd.
 // Source: aquasecurity/trivy-db@2034dd8 pkg/types/types.go
 //! cave-scan-db — Vulnerability + IaC advisory store.
 //!
 //! Schema modelled on `trivy-db` (`pkg/types/types.go`, `pkg/db/db.go`).
-//! Persistence: sled key-value store. JSON feed ingest. PURL-keyed lookup.
+//! Persistence: a SQLite file. JSON feed ingest. PURL-keyed lookup.
 //!
 //! Public entry points:
 //!
@@ -129,8 +129,8 @@ pub enum DbError {
     Io(#[from] std::io::Error),
     #[error("serde: {0}")]
     Serde(#[from] serde_json::Error),
-    #[error("sled: {0}")]
-    Sled(#[from] sled::Error),
+    #[error("sqlite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
     #[error("not found: {0}")]
     NotFound(String),
     #[error("invalid feed: {0}")]
@@ -168,4 +168,4 @@ pub trait IacRuleDb {
 }
 
 pub use matcher::{PackageRef, go_version_cmp, match_purl, match_purl_go};
-pub use storage::SledStore;
+pub use storage::SqliteStore;

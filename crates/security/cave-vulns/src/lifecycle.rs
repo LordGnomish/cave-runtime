@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from DefectDojo/django-DefectDojo, BSD-3-Clause: Copyright (c) 2015, DefectDojo Maintainers, All rights reserved
 //! Finding lifecycle workflows — compound state transitions and audit trail.
 //!
 //! Source: DefectDojo/django-DefectDojo@6eab8738 dojo/finding/helper.py

@@ -21,12 +21,12 @@ url     = "https://github.com/kubernetes-sigs/cluster-api"
 # Reclassified out-of-scope upstream Cluster API v1.6.0 surface to [[skipped]]
 # per ADR-RUNTIME-PARITY-100-PCT-001 §5.
 #
-# Mapped: 76 items (83 until 2026-12-24; seven are unmapped now, each with its reason)
+# Mapped: 44 items (76 until 2026-12-28 with 32 names of tests that Cluster API does
+# not have, and 83 until 2026-12-24; seven are unmapped now, each with its reason)
 #   18 [[files]]     — all local src/*.rs files confirmed present and non-stub
 #   18 [[functions]] — key controller / utility fns confirmed in src/provisioner.rs,
 #                      src/rbac.rs, src/kubeconfig.rs, src/addons.rs,
 #                      src/version.rs
-#   32 [[tests]]     — test functions confirmed across src/*.rs modules
 #    8 [[surfaces]]  — HTTP routes confirmed in src/routes.rs
 #
 # Partial (1): portal_ui scaffold (status="scaffold", 75 LOC rendered pages)
@@ -48,19 +48,19 @@ url     = "https://github.com/kubernetes-sigs/cluster-api"
 #                                    cave-runtime responsibility, not per-crate)
 #   8. IPAM provider interface     → sub-component (delegated to cave-net IPAM module)
 #
-# fill_ratio = (76 + 1 + 8) / 92 = 0.9239
-# honest_ratio = 76 / 92 = 0.8261 (real port baseline, not inflated)
-mapped_count   = 76
+# fill_ratio = (44 + 1 + 8) / 60 = 0.8833
+# honest_ratio = 44 / 60 = 0.7333 (real port baseline, not inflated)
+mapped_count   = 44
 partial_count  = 1
 skipped_count  = 8
 unmapped_count = 7
-total          = 92
-fill_ratio     = 0.9239 # (mapped + partial + skipped) / total = 85/92 — 8 upstream surface areas scope-cut per ADR-RUNTIME-PARITY-100-PCT-001 §5
-honest_ratio   = 0.8261
-adr_justified_ratio = 0.9239
+total          = 60
+fill_ratio     = 0.8833 # (mapped + partial + skipped) / total = 53/60 — 8 upstream surface areas scope-cut per ADR-RUNTIME-PARITY-100-PCT-001 §5
+honest_ratio   = 0.7333
+adr_justified_ratio = 0.8833
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source = "manifest"
-last_audit  = "2026-12-24"
+last_audit  = "2026-12-28"
 infra_only  = false
 [module]
 name        = "cave-cluster"
@@ -254,134 +254,6 @@ local_name    = "latest_version"
 file          = "src/version.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
-
-[[tests]]
-upstream_test = "TestAddLogAndList"
-local_test    = "test_add_log_and_list_for_cluster"
-
-[[tests]]
-upstream_test = "TestCompleteJobFailure"
-local_test    = "test_complete_job_failure"
-
-[[tests]]
-upstream_test = "TestCompleteJobSuccess"
-local_test    = "test_complete_job_success"
-
-[[tests]]
-upstream_test = "TestCompleteNodeProgress"
-local_test    = "test_complete_node_and_progress_percent"
-
-[[tests]]
-upstream_test = "TestCreateJobRunning"
-local_test    = "test_create_job_running_status"
-
-[[tests]]
-upstream_test = "TestCreatePlan"
-local_test    = "test_create_plan"
-
-[[tests]]
-upstream_test = "TestDeregister"
-local_test    = "test_deregister"
-
-[[tests]]
-upstream_test = "TestDrainNode"
-local_test    = "test_drain_node"
-
-[[tests]]
-upstream_test = "TestFederatedOpSubmit"
-local_test    = "test_federated_op_submit_and_complete"
-
-[[tests]]
-upstream_test = "TestGetByName"
-local_test    = "test_get_by_name"
-
-[[tests]]
-upstream_test = "TestListConnectedOnly"
-local_test    = "test_list_connected_only_connected"
-
-[[tests]]
-upstream_test = "TestListForTenant"
-local_test    = "test_list_for_tenant"
-
-[[tests]]
-upstream_test = "TestNextBatchMaxUnavailable"
-local_test    = "test_next_batch_respects_max_unavailable"
-
-[[tests]]
-upstream_test = "TestPauseAndResume"
-local_test    = "test_pause_and_resume"
-
-[[tests]]
-upstream_test = "TestProvisionDuplicateFails"
-local_test    = "test_provision_duplicate_fails"
-
-[[tests]]
-upstream_test = "TestProvisionNamespace"
-local_test    = "test_provision_namespace_active"
-
-[[tests]]
-upstream_test = "TestQuotaExceeded"
-local_test    = "test_quota_exceeded"
-
-[[tests]]
-upstream_test = "TestQuotaNotExceeded"
-local_test    = "test_quota_not_exceeded"
-
-[[tests]]
-upstream_test = "TestRegisterCluster"
-local_test    = "test_register_cluster"
-
-[[tests]]
-upstream_test = "TestStartMovesToInProgress"
-local_test    = "test_start_moves_to_in_progress"
-
-[[tests]]
-upstream_test = "TestTerminateAlreadyTerminated"
-local_test    = "test_terminate_already_terminated_error"
-
-[[tests]]
-upstream_test = "TestTerminateNamespace"
-local_test    = "test_terminate_namespace"
-
-[[tests]]
-upstream_test = "TestUpdateQuota"
-local_test    = "test_update_quota"
-
-[[tests]]
-upstream_test = "TestUpdateStatus"
-local_test    = "test_update_status"
-
-[[tests]]
-upstream_test = "TestUpgradeCompletes"
-local_test    = "test_upgrade_completes_when_all_nodes_done"
-
-[[tests]]
-upstream_test = "TestInstallCommandKubeadm"
-local_test    = "test_install_command_kubeadm"
-
-[[tests]]
-upstream_test = "TestIsControlPlaneFalse"
-local_test    = "test_is_control_plane_false_for_worker"
-
-[[tests]]
-upstream_test = "TestIsControlPlaneTrue"
-local_test    = "test_is_control_plane_true"
-
-[[tests]]
-upstream_test = "TestIsSchedulableNotReady"
-local_test    = "test_is_schedulable_false_not_ready"
-
-[[tests]]
-upstream_test = "TestIsSchedulableTaint"
-local_test    = "test_is_schedulable_false_with_taint"
-
-[[tests]]
-upstream_test = "TestIsSchedulableReady"
-local_test    = "test_is_schedulable_ready_no_taints"
-
-[[tests]]
-upstream_test = "TestNodeCreationDefaults"
-local_test    = "test_node_creation_defaults"
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
 

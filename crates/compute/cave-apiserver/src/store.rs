@@ -36,16 +36,19 @@
 
 use crate::api::json::{at, fields_at, items, set, text};
 use crate::api::kinds::{by_kind, Kind, KINDS};
+use crate::api::queue::Queue;
 use crate::api::{decode, defaults, names, schema};
 use crate::error::{ApiError, ApiResult};
 use crate::resources::Resource;
 use cave_kernel::eventbus::{EventBus, Subscription};
 use chrono::{DateTime, Duration, Utc};
+use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::RangeInclusive;
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tokio::sync::OwnedMutexGuard;
 
 type ResourceKey = (String, String, String); // (kind, namespace, name)
 
@@ -87,13 +90,61 @@ const REACH_OF_A_LOG: u64 = 1 << 40;
 
 /// K8s-compatible resource store with watch support.
 pub struct ResourceStore {
+    /// Whoever waits for it has it after a moment, however often somebody else
+    /// takes it. That of the standard library does not promise that, and
+    /// parking_lot does it by itself only up to 0.12: 0.13 wants `unlock_fair`.
     state: RwLock<State>,
     watch_bus: EventBus<WatchEvent>,
-    /// The version of the last change, for whoever waits for one.
-    latest: tokio::sync::watch::Sender<u64>,
-    /// Who is at work on which object. They come one after the other, and
-    /// everybody else goes on meanwhile.
-    turns: Mutex<HashMap<ResourceKey, Arc<Mutex<()>>>>,
+    /// The version of the last change, for whoever writes a log.
+    changed: tokio::sync::watch::Sender<u64>,
+    /// The version of the last change that is kept: on the disk, if there is a
+    /// log. A watch hears of a change then, and not before.
+    kept: tokio::sync::watch::Sender<u64>,
+    turns: Arc<Turns>,
+    /// The requests that are about this store.
+    pub(crate) queue: Queue,
+}
+
+/// Who is at work on which object. They come one after the other, so that they
+/// do not do their work in vain, and everybody else goes on meanwhile.
+#[derive(Default)]
+struct Turns(Mutex<HashMap<ResourceKey, Arc<tokio::sync::Mutex<()>>>>);
+
+impl Turns {
+    fn all(&self) -> MutexGuard<'_, HashMap<ResourceKey, Arc<tokio::sync::Mutex<()>>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The turn of somebody who changes an object. The next one has it when this is
+/// dropped. Nothing depends on it but the time that a change takes.
+pub struct Turn {
+    turns: Arc<Turns>,
+    key: ResourceKey,
+    /// The first is taken before the second is, and also given back first.
+    held: Option<OwnedMutexGuard<()>>,
+    own: Option<Arc<tokio::sync::Mutex<()>>>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut turns = self.turns.all();
+        self.held = None;
+        self.own = None;
+        // Whoever waits or works has one, too, and gets it under this lock.
+        let left = turns.get(&self.key).map(Arc::strong_count);
+        if left == Some(1) {
+            turns.remove(&self.key);
+        }
+    }
+}
+
+/// What is there around a new object.
+pub struct Around {
+    /// All services, if it is one.
+    pub services: Vec<Arc<Value>>,
+    /// Its namespace, `None` if there is none.
+    pub namespace: Option<Arc<Value>>,
 }
 
 /// An object as it is stored, as a type and as JSON.
@@ -133,6 +184,8 @@ struct State {
     services: u64,
     /// The highest version of a change that is not in `changes` any more.
     forgotten: u64,
+    /// Somebody writes a log, and says what is kept.
+    has_log: bool,
 }
 
 /// One change, as the store remembers it for a while.
@@ -249,37 +302,39 @@ impl ResourceStore {
                 changes_size: 0,
                 services: 0,
                 forgotten: 1,
+                has_log: false,
             }),
             watch_bus: EventBus::new(WATCH_BUS_CAPACITY),
-            latest: tokio::sync::watch::Sender::new(1),
-            turns: Mutex::default(),
+            changed: tokio::sync::watch::Sender::new(1),
+            kept: tokio::sync::watch::Sender::new(1),
+            turns: Arc::default(),
+            queue: Queue::default(),
         }
     }
 
-    // Nothing in this file can panic half-way through a change, so what a
-    // poisoned lock holds is whole.
+    // Nothing in this file can panic half-way through a change, so what the lock
+    // holds is whole, also after a panic.
     fn read(&self) -> RwLockReadGuard<'_, State> {
-        self.state.read().unwrap_or_else(PoisonError::into_inner)
+        self.state.read()
     }
 
     fn write(&self) -> RwLockWriteGuard<'_, State> {
-        self.state.write().unwrap_or_else(PoisonError::into_inner)
+        self.state.write()
     }
 
-    /// Waits until nobody else is at work on this object, and does `work`.
-    fn in_turn<T>(&self, key: &ResourceKey, work: impl FnOnce() -> T) -> T {
-        let turns = || self.turns.lock().unwrap_or_else(PoisonError::into_inner);
-        let turn = turns().entry(key.clone()).or_default().clone();
-        let done = {
-            let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
-            work()
+    /// Waits until nobody else is at work on this object. All services are one
+    /// here.
+    pub async fn turn(&self, kind: &Kind, namespace: &str, name: &str) -> Turn {
+        let key = turn_of(kind, &key(kind, namespace, name));
+        let own = self.turns.all().entry(key.clone()).or_default().clone();
+        let mut turn = Turn {
+            turns: self.turns.clone(),
+            key,
+            held: None,
+            own: Some(own.clone()),
         };
-        let mut turns = turns();
-        // The map has one, and this is the other.
-        if Arc::strong_count(&turn) == 2 {
-            turns.remove(key);
-        }
-        done
+        turn.held = Some(own.lock_owned().await);
+        turn
     }
 
     /// Makes one change: gives it the next version, stores it and tells the
@@ -328,7 +383,10 @@ impl ResourceStore {
             before: before.map(|stored| stored.object),
             size,
         });
-        self.latest.send_replace(version);
+        if !state.has_log {
+            self.kept.send_replace(version);
+        }
+        self.changed.send_replace(version);
         // This fails only if nobody listens.
         let _ = self.watch_bus.publish(WatchEvent {
             event_type,
@@ -467,57 +525,68 @@ impl ResourceStore {
         self.read().last_change
     }
 
-    /// Stores a new object. `prepare` gets the services that are there if the
-    /// object is one, and can change it. It is called again if there are others
-    /// before the object is stored. `dry_run` does all but store it.
+    /// Stores a new object. `prepare` gets what is around it and can change it.
+    /// It is called again if that has changed before the object is stored.
+    /// `dry_run` does all but store it.
     pub fn create_object(
         &self,
         kind: &Kind,
         object: Value,
         dry_run: bool,
-        mut prepare: impl FnMut(&[Arc<Value>], &mut Value) -> ApiResult<()>,
+        mut prepare: impl FnMut(&Around, &mut Value) -> ApiResult<()>,
     ) -> ApiResult<Arc<Value>> {
         let place = |field: &str| text(&object, &["metadata", field]).to_string();
         let (namespace, name) = (place("namespace"), place("name"));
         let key = key(kind, &namespace, &name);
-        let exists = || ApiError::AlreadyExists {
-            kind: kind.stored.into(),
-            name: name.clone(),
-        };
-        self.in_turn(&turn_of(kind, &key), || {
-            for _ in 0..MOST_ATTEMPTS {
-                let (services, version) = {
-                    let state = self.read();
-                    if state.resources.contains_key(&key) {
-                        return Err(exists());
-                    }
-                    (state.services_for(kind), state.services)
-                };
-                let mut object = object.clone();
-                prepare(&services, &mut object)?;
-                let resource = whole(first_of(parse(object)?));
-                if dry_run {
-                    return Ok(resource.to_object());
-                }
-                let mut state = self.write();
-                if state.resources.contains_key(&key) {
-                    return Err(exists());
-                }
-                if kind.kind != "Service" || state.services == version {
-                    let created = self.commit_whole(&mut state, WatchEventType::Added, resource);
-                    return Ok(created.to_object());
-                }
+        let around = ("Namespace".to_string(), String::new(), namespace);
+        for attempt in 1.. {
+            // Whoever has lost that often against others keeps them out.
+            let mut kept = (attempt == MOST_ATTEMPTS).then(|| self.write());
+            let look = |state: &State| match state.resources.contains_key(&key) {
+                true => Err(ApiError::AlreadyExists {
+                    kind: kind.stored.into(),
+                    name: name.clone(),
+                }),
+                false => Ok((
+                    Around {
+                        services: state.services_for(kind),
+                        namespace: state.object(&around),
+                    },
+                    state.services,
+                )),
+            };
+            let (before, version) = match &kept {
+                Some(state) => look(state)?,
+                None => look(&self.read())?,
+            };
+            let mut object = object.clone();
+            prepare(&before, &mut object)?;
+            let resource = whole(first_of(parse(object)?));
+            if dry_run {
+                return Ok(resource.to_object());
             }
-            Err(ApiError::Conflict(OBJECT_MODIFIED.into()))
-        })
+            let mut state = kept.take().unwrap_or_else(|| self.write());
+            let (now, services) = look(&state)?;
+            // One namespace for another, or one that is to go by now.
+            let of = |around: &Around| {
+                let field = |one: &Value, name| at(one, &["metadata", name]).cloned();
+                let namespace = around.namespace.as_ref();
+                namespace.map(|one| (field(one, "uid"), field(one, "deletionTimestamp")))
+            };
+            if of(&before) == of(&now) && (kind.kind != "Service" || services == version) {
+                let created = self.commit_whole(&mut state, WatchEventType::Added, resource);
+                return Ok(created.to_object());
+            }
+        }
+        Err(ApiError::Conflict(OBJECT_MODIFIED.into()))
     }
 
     /// Stores what `change` makes of an object. `change` also gets the services
     /// that are there if the object is one.
     ///
     /// Others write meanwhile. If it was this object, or a service, `change` is
-    /// called again with the new state. Of those who change an object here one
-    /// waits for the other, so that they do not do their work in vain.
+    /// called again with the new state. Whoever takes a [`Self::turn`] before
+    /// does not do the work in vain.
     ///
     /// Nothing happens if the object says the same afterwards.
     pub fn change_object<E>(
@@ -529,41 +598,39 @@ impl ResourceStore {
         mut change: impl FnMut(&Arc<Value>, &[Arc<Value>]) -> Result<Value, E>,
     ) -> ApiResult<Result<Arc<Value>, E>> {
         let key = key(kind, namespace, name);
-        self.in_turn(&turn_of(kind, &key), || {
-            for attempt in 1.. {
-                // Whoever has lost that often against others keeps them out.
-                let mut kept = (attempt == MOST_ATTEMPTS).then(|| self.write());
-                let read = |state: &State| {
-                    let stored = state.resources.get(&key).cloned();
-                    let stored = stored.ok_or_else(|| not_found(kind.stored, name))?;
-                    ApiResult::Ok((stored, state.services_for(kind), state.services))
-                };
-                let (stored, services, version) = match &kept {
-                    Some(state) => read(state)?,
-                    None => read(&self.read())?,
-                };
-                let live = &stored.object;
-                let object = match change(live, &services) {
-                    Ok(object) => object,
-                    Err(refused) => return Ok(Err(refused)),
-                };
-                let resource = whole(next_of(&stored.resource, parse(object)?));
-                if same_but_version(live, &resource.to_object()) {
-                    return Ok(Ok(live.clone()));
-                }
-                if dry_run {
-                    return Ok(Ok(resource.to_object()));
-                }
-                let mut state = kept.take().unwrap_or_else(|| self.write());
-                let now = state.resources.get(&key).map(|stored| &stored.object);
-                let unchanged = now.is_some_and(|now| Arc::ptr_eq(now, live));
-                if unchanged && (kind.kind != "Service" || state.services == version) {
-                    let written = self.commit_or_finish(&mut state, resource);
-                    return Ok(Ok(written.to_object()));
-                }
+        for attempt in 1.. {
+            // Whoever has lost that often against others keeps them out.
+            let mut kept = (attempt == MOST_ATTEMPTS).then(|| self.write());
+            let read = |state: &State| {
+                let stored = state.resources.get(&key).cloned();
+                let stored = stored.ok_or_else(|| not_found(kind.stored, name))?;
+                ApiResult::Ok((stored, state.services_for(kind), state.services))
+            };
+            let (stored, services, version) = match &kept {
+                Some(state) => read(state)?,
+                None => read(&self.read())?,
+            };
+            let live = &stored.object;
+            let object = match change(live, &services) {
+                Ok(object) => object,
+                Err(refused) => return Ok(Err(refused)),
+            };
+            let resource = whole(next_of(&stored.resource, parse(object)?));
+            if same_but_version(live, &resource.to_object()) {
+                return Ok(Ok(live.clone()));
             }
-            Err(ApiError::Conflict(OBJECT_MODIFIED.into()))
-        })
+            if dry_run {
+                return Ok(Ok(resource.to_object()));
+            }
+            let mut state = kept.take().unwrap_or_else(|| self.write());
+            let now = state.resources.get(&key).map(|stored| &stored.object);
+            let unchanged = now.is_some_and(|now| Arc::ptr_eq(now, live));
+            if unchanged && (kind.kind != "Service" || state.services == version) {
+                let written = self.commit_or_finish(&mut state, resource);
+                return Ok(Ok(written.to_object()));
+            }
+        }
+        Err(ApiError::Conflict(OBJECT_MODIFIED.into()))
     }
 
     /// Deletes an object, or marks it to be deleted when what it waits for has
@@ -590,11 +657,16 @@ impl ResourceStore {
                 "this namespace may not be deleted".into(),
             ));
         }
-        let marked = marked(&stored, kind, how, now);
+        // Those that are let go do not belong to it any more.
+        let has_below = how.propagation != Propagation::Orphan && state.has_dependents(&stored);
+        let mut marked = marked(&stored, kind, how, now);
+        if !has_below {
+            remove_finalizer(&mut marked, FOREGROUND);
+        }
         let waits = !items(&marked, &["metadata", "finalizers"]).is_empty()
             || grace_of(&marked) > 0
             || kind.kind == "Namespace" && (state.has_content(name) || waits_for_others(&marked))
-            || how.propagation == Propagation::Foreground && !state.dependents(&stored).is_empty();
+            || how.propagation == Propagation::Foreground && has_below;
         if how.dry_run {
             return Ok(Deleted {
                 object: Arc::new(marked),
@@ -605,8 +677,8 @@ impl ResourceStore {
             self.release_dependents(&mut state, &stored);
         }
         if !waits {
-            // An object that goes at once was never marked.
-            let last = if kind.kind == "Pod" {
+            // One that was never marked goes as it was.
+            let last = if kind.kind == "Pod" || is_marked(&stored) {
                 marked
             } else {
                 Value::clone(&stored)
@@ -620,9 +692,8 @@ impl ResourceStore {
                 gone: true,
             });
         }
-        let mut marked = marked;
         let foreground = how.propagation == Propagation::Foreground;
-        if foreground && !state.dependents(&stored).is_empty() {
+        if foreground && has_below {
             add_finalizer(&mut marked, FOREGROUND);
         }
         let object = if same_but_version(&stored, &marked) {
@@ -707,8 +778,8 @@ impl ResourceStore {
         Ok((version, objects.into_values().collect()))
     }
 
-    /// The changes of a kind after `version`, and the version up to which these
-    /// are all.
+    /// The changes of a kind after `version` that are kept, and the version up to
+    /// which these are all.
     pub fn changes_since(
         &self,
         kind: &Kind,
@@ -723,32 +794,90 @@ impl ResourceStore {
                 oldest: state.forgotten,
             });
         }
-        let first = state
-            .changes
-            .partition_point(|change| change.version <= version);
-        let changes = state.changes.range(first..).filter(|change| {
-            change.kind.stored == kind.stored
+        let until = match state.has_log {
+            true => version.max(*self.kept.borrow()),
+            false => state.last_change,
+        };
+        let changes = state.changes_after(version).filter(|change| {
+            change.version <= until
+                && change.kind.stored == kind.stored
                 && (namespace.is_empty() || change.namespace == namespace)
         });
-        Ok((state.last_change, changes.cloned().collect()))
+        Ok((until, changes.cloned().collect()))
     }
 
-    /// Tells the version of every change, the last one if several came at once.
-    pub fn latest(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.latest.subscribe()
+    /// Tells the version of every change that is kept, the last one if several
+    /// came at once.
+    pub fn kept(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.kept.subscribe()
+    }
+
+    // ── For whoever writes a log ──────────────────────────────────────────
+
+    /// From now on a change is kept when [`is_kept_up_to`](Self::is_kept_up_to)
+    /// says so; until now those up to `version` are.
+    pub fn has_a_log(&self, version: u64) {
+        let mut state = self.write();
+        state.has_log = true;
+        self.kept.send_replace(version);
+    }
+
+    /// Everything up to this version is on the disk.
+    pub fn is_kept_up_to(&self, version: u64) {
+        self.kept.send_if_modified(|kept| {
+            let is_more = version > *kept;
+            *kept = version.max(*kept);
+            is_more
+        });
+    }
+
+    /// Tells the version of every change, kept or not.
+    pub fn changed(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    /// The version after which the store remembers every change.
+    pub fn remembered_since(&self) -> u64 {
+        self.read().forgotten
+    }
+
+    /// All changes after `version`, and the version of the last one.
+    pub fn all_changes_since(&self, version: u64) -> Result<(u64, Vec<Arc<Change>>), Forgotten> {
+        let state = self.read();
+        if version < state.forgotten {
+            return Err(Forgotten {
+                oldest: state.forgotten,
+            });
+        }
+        let changes = state.changes_after(version).cloned().collect();
+        Ok((state.last_change, changes))
     }
 
     // ── What follows from a change ────────────────────────────────────────
 
-    /// Stores the new state of an object, as [`whole`] returns it, or deletes it if it only waited for
-    /// the finalizers that are gone now.
+    /// Stores the new state of an object, as [`whole`] returns it, or deletes it
+    /// if it only waited for the finalizers that are gone now.
+    ///
+    /// An owner that it no longer names may have waited for nothing else.
     fn commit_or_finish(&self, state: &mut State, resource: Resource) -> Resource {
-        if !is_finished(&resource.to_object(), state) {
-            return self.commit_whole(state, WatchEventType::Modified, resource);
-        }
-        let last = self.commit_whole(state, WatchEventType::Deleted, resource);
-        self.follow(state, vec![Work::Collect(last.to_object())], Utc::now());
-        last
+        let before = state.object(&key_of(&resource));
+        let object = resource.to_object();
+        let owners = |object: &Value| items(object, &["metadata", "ownerReferences"]).to_vec();
+        let mut work = Vec::new();
+        work.extend(
+            before
+                .filter(|before| owners(before) != owners(&object))
+                .map(Work::Finish),
+        );
+        let stored = if is_finished(&object, state) {
+            let last = self.commit_whole(state, WatchEventType::Deleted, resource);
+            work.push(Work::Collect(last.to_object()));
+            last
+        } else {
+            self.commit_whole(state, WatchEventType::Modified, resource)
+        };
+        self.follow(state, work, Utc::now());
+        stored
     }
 
     /// Whether an object names an owner that is not there or does not stay.
@@ -826,16 +955,24 @@ impl ResourceStore {
                             continue;
                         };
                         // Most of them wait for more, and are not copied.
-                        let more = |one: &Value| one != FOREGROUND || state.has_dependents(&waits);
-                        if items(&waits, &["metadata", "finalizers"]).iter().any(more) {
+                        let goes_on = if is_in_foreground(&waits) {
+                            !state.has_dependents(&waits)
+                        } else {
+                            is_finished(&waits, state)
+                        };
+                        if !goes_on {
                             continue;
                         }
                         let mut last = Value::clone(&waits);
                         remove_finalizer(&mut last, FOREGROUND);
-                        if !is_finished(&last, state) {
+                        let finished = is_finished(&last, state);
+                        let Ok(resource) = parse(last) else {
                             continue;
-                        }
-                        if let Ok(resource) = parse(last) {
+                        };
+                        if !finished {
+                            // It waits for something else, and not for this.
+                            self.commit(state, WatchEventType::Modified, resource);
+                        } else {
                             let last = self.commit(state, WatchEventType::Deleted, resource);
                             work.push(Work::Collect(last.to_object()));
                         }
@@ -872,6 +1009,8 @@ impl ResourceStore {
         let mut marked = marked(&object, kind, &how, now);
         if !below.is_empty() {
             add_finalizer(&mut marked, FOREGROUND);
+        } else if !state.has_dependents(&object) {
+            remove_finalizer(&mut marked, FOREGROUND);
         }
         let waits =
             !items(&marked, &["metadata", "finalizers"]).is_empty() || grace_of(&marked) > 0;
@@ -1098,6 +1237,12 @@ impl State {
         let before = self.resources.remove(key)?;
         self.index.remove(key, &before.object);
         Some(before)
+    }
+
+    /// The changes behind a version that are remembered, the oldest first.
+    fn changes_after(&self, version: u64) -> impl Iterator<Item = &Arc<Change>> {
+        let before = |change: &Arc<Change>| change.version <= version;
+        self.changes.range(self.changes.partition_point(before)..)
     }
 
     /// Keeps a change for the watches, and forgets the oldest ones.
@@ -1496,6 +1641,9 @@ fn add_finalizer(object: &mut Value, name: &str) {
 
 fn remove_finalizer(object: &mut Value, name: &str) {
     let mut finalizers = items(object, &["metadata", "finalizers"]).to_vec();
+    if !finalizers.iter().any(|finalizer| finalizer == name) {
+        return;
+    }
     finalizers.retain(|finalizer| finalizer != name);
     let finalizers = (!finalizers.is_empty()).then_some(finalizers.into());
     set(object, &["metadata", "finalizers"], finalizers);

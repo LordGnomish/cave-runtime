@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-// Ported in part from DependencyTrack/dependency-track, Apache-2.0: Copyright the authors of DependencyTrack/dependency-track
+// Ported in part from DependencyTrack/dependency-track, Apache-2.0: Copyright (c) OWASP Foundation. All Rights Reserved.
 // Source: DependencyTrack/dependency-track@128fd0fa01bed9fcb57abffa3b30047c45941415
 //! SBOM & dependency intelligence — Dependency-Track parity port.
 //!

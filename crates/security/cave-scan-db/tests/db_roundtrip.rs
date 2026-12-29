@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Ported in part from aquasecurity/trivy-db, Apache-2.0: Copyright the authors of aquasecurity/trivy-db
+// Ported in part from aquasecurity/trivy-db, Apache-2.0: Copyright 2019-2020 Aqua Security Software Ltd.
 // Source: aquasecurity/trivy-db@2034dd8 pkg/db/db_test.go
 //! Integration tests for cave-scan-db.
 
@@ -8,7 +8,7 @@ use cave_scan_db::sources::{
     FeedPackage, FeedRecord, almalinux, alpine, debian, ghsa, nvd, redhat,
 };
 use cave_scan_db::{
-    Advisory, IacRule, IacRuleDb, LangAdvisoryDb, OsAdvisoryDb, Severity, SledStore, VulnDb,
+    Advisory, IacRule, IacRuleDb, LangAdvisoryDb, OsAdvisoryDb, Severity, SqliteStore, VulnDb,
     Vulnerability,
 };
 
@@ -50,7 +50,7 @@ fn test_severity_parse_roundtrip() {
 
 #[test]
 fn test_store_put_get_vuln() {
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     let v = mk_vuln("CVE-2024-0001", Severity::High);
     s.put_vuln(&v).unwrap();
     let got = s.get_vuln("CVE-2024-0001").unwrap().unwrap();
@@ -61,7 +61,7 @@ fn test_store_put_get_vuln() {
 
 #[test]
 fn test_store_advisory_index() {
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     s.put_advisory(&mk_adv("CVE-2024-1", "debian:12", "openssl", "*", "3.0.11"))
         .unwrap();
     s.put_advisory(&mk_adv("CVE-2024-2", "debian:12", "openssl", "*", "3.0.12"))
@@ -78,7 +78,7 @@ fn test_store_advisory_index() {
 
 #[test]
 fn test_store_advisory_dedup_on_repeat_put() {
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     let a = mk_adv("CVE-X", "alpine:3.19", "musl", "*", "1.2.4");
     s.put_advisory(&a).unwrap();
     s.put_advisory(&a).unwrap();
@@ -90,7 +90,7 @@ fn test_store_advisory_dedup_on_repeat_put() {
 
 #[test]
 fn test_lang_advisory_lookup() {
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     s.put_advisory(&mk_adv("GHSA-aaaa", "npm", "lodash", "<4.17.21", "4.17.21"))
         .unwrap();
     let r = s.advisories_for_lang_pkg("npm", "lodash").unwrap();
@@ -100,7 +100,7 @@ fn test_lang_advisory_lookup() {
 
 #[test]
 fn test_iac_rule_storage() {
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     let r1 = IacRule {
         id: "AVD-AWS-0001".into(),
         provider: "terraform".into(),
@@ -166,7 +166,7 @@ fn test_purl_parse() {
 
 #[test]
 fn test_match_purl_e2e() {
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     s.put_advisory(&mk_adv("GHSA-1", "npm", "lodash", "<4.17.21", "4.17.21"))
         .unwrap();
     s.put_advisory(&mk_adv("GHSA-2", "npm", "lodash", "<4.17.10", "4.17.10"))
@@ -329,21 +329,55 @@ fn test_source_nvd_parse_with_cvss() {
 fn test_persistence_across_open() {
     let dir = tempfile::tempdir().unwrap();
     {
-        let s = SledStore::open(dir.path()).unwrap();
+        let s = SqliteStore::open(dir.path()).unwrap();
         s.put_vuln(&mk_vuln("CVE-PERSIST", Severity::High)).unwrap();
         s.put_advisory(&mk_adv("CVE-PERSIST", "alpine:3.19", "musl", "*", "1.2.5"))
             .unwrap();
         drop(s);
     }
-    let s = SledStore::open(dir.path()).unwrap();
+    let s = SqliteStore::open(dir.path()).unwrap();
     assert!(s.get_vuln("CVE-PERSIST").unwrap().is_some());
     let r = s.advisories_for_pkg("alpine:3.19", "musl").unwrap();
     assert_eq!(r.len(), 1);
 }
 
+/// Two stores in one folder, as two programs have them: each waits for the
+/// other, and no entry of the index is lost.
+#[test]
+fn test_two_stores_in_one_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    std::thread::scope(|scope| {
+        for who in ["A", "B"] {
+            let store = SqliteStore::open(dir.path()).unwrap();
+            scope.spawn(move || {
+                for n in 0..50 {
+                    let id = format!("CVE-{who}-{n}");
+                    store
+                        .put_advisory(&mk_adv(&id, "debian:12", "openssl", "*", "3"))
+                        .unwrap();
+                }
+            });
+        }
+    });
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let found = store.advisories_for_pkg("debian:12", "openssl").unwrap();
+    assert_eq!((found.len(), store.count_advisories().unwrap()), (100, 100));
+}
+
+/// A file that is none of SQLite is an error, and it stays as it is.
+#[test]
+fn test_another_file_in_its_place_is_not_written_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("scan.sqlite");
+    let text = "something else\n".repeat(400);
+    std::fs::write(&file, &text).unwrap();
+    assert!(SqliteStore::open(dir.path()).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}
+
 #[test]
 fn test_match_purl_unknown_ecosystem_returns_empty() {
-    let s = SledStore::temporary().unwrap();
+    let s = SqliteStore::temporary().unwrap();
     let r = match_purl(&s, "pkg:nonsense/whatever@1.0.0").unwrap();
     assert!(r.is_empty());
 }

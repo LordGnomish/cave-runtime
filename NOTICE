@@ -59,24 +59,31 @@ watched for new versions are in crates/ops/cave-upstream/src/projects.rs.
 
 --- written by scripts/attribution.py, from here ---
 
-Projects: 112
+Projects: 113
 
 AGPL-3.0:
   - grafana/grafana
+      Copyright Grafana Labs
       v11.5.0: cave-dashboard
+      files that say they are ported: 2
   - grafana/loki
+      Copyright the authors of grafana/loki
       v3.4.0: cave-logs
+      files that say they are ported: 2
   - grafana/oncall
       Copyright the authors of grafana/oncall
       v1.10.0: cave-incidents, cave-oncall
-      files that say they are ported: 5
+      files that say they are ported: 8
   - grafana/pyroscope
+      Copyright the authors of grafana/pyroscope
       v1.3.0: cave-profiler
+      files that say they are ported: 1
   - gravitational/teleport
       Copyright Gravitational, Inc.
       v17.0.4: cave-pam
       files that say they are ported: 2
   - makeplane/plane
+      Copyright (c) 2023-present Plane Software, Inc. and contributors
       v1.3.0: cave-tracker
   - minio/minio
       Copyright (c) 2015-2023 MinIO, Inc.
@@ -85,11 +92,11 @@ AGPL-3.0:
   - trufflesecurity/trufflehog
       Copyright the authors of trufflesecurity/trufflehog
       v3.63.7: cave-secrets
-      files that say they are ported: 4
+      files that say they are ported: 5
   - twentyhq/twenty
-      Copyright the authors of twentyhq/twenty
+      Copyright (c) 2023-present Twenty.com, PBC
       v2.6.0: cave-crm
-      files that say they are ported: 3
+      files that say they are ported: 5
 
 Apache-2.0:
   - apache/arrow-rs
@@ -112,11 +119,11 @@ Apache-2.0:
   - apache/kafka
       Copyright 2026 The Apache Software Foundation
       4.2.0: cave-streams
-      files that say they are ported: 21
+      files that say they are ported: 22
   - apache/pulsar
       Copyright 2017-2024 The Apache Software Foundation
       v4.2.0: cave-streams
-      files that say they are ported: 3
+      files that say they are ported: 5
   - aquasecurity/kube-bench
       Copyright 2017-2019 Aqua Security Software Ltd.
       v0.15.5: cave-bench
@@ -127,19 +134,21 @@ Apache-2.0:
       v0.70.0: cave-container-scan, cave-scan
       files that say they are ported: 29
   - aquasecurity/trivy-db
-      Copyright the authors of aquasecurity/trivy-db
+      Copyright 2019-2020 Aqua Security Software Ltd.
       v0.0.0-20260218021500-2034dd8a: cave-scan-db
       files that say they are ported: 12
   - argoproj/argo-cd
       Copyright 2017-2018 The Argo Authors
       v3.4.2: cave-gitops-config, cave-deploy
-      files that say they are ported: 4
+      files that say they are ported: 6
   - argoproj/argo-rollouts
       v1.9.0: cave-rollouts
   - argoproj/argo-workflows
+      Copyright the authors of argoproj/argo-workflows
       v4.0.5: cave-workflows
+      files that say they are ported: 1
   - backstage/backstage
-      Copyright the authors of backstage/backstage
+      Copyright 2020 The Backstage Authors
       v1.20.0: cave-docs, cave-scaffold
       v1.50.3: cave-portal
       v1.50.4: cave-portal-api, cave-portal-web, cave-techdocs
@@ -160,25 +169,25 @@ Apache-2.0:
       v2.7.0: cave-chaos
   - cilium/cilium
       Copyright Authors of Cilium
-      v1.19.3: cave-net
       v1.19.4: cave-cilium
-      files that say they are ported: 8
+      v1.20.6: cave-net
+      files that say they are ported: 19
   - cilium/tetragon
-      Copyright the authors of cilium/tetragon
+      Copyright Authors of Tetragon
       v1.7.0: cave-forensics
       files that say they are ported: 1
   - clastix/kamaji
       Copyright Clastix Labs
       v1.0.0: cave-kamaji
-      files that say they are ported: 3
+      files that say they are ported: 4
   - cloudnative-pg/cloudnative-pg
-      Copyright the authors of cloudnative-pg/cloudnative-pg
+      Copyright The CloudNativePG Contributors
       1.24.0: cave-rdbms-operator
       files that say they are ported: 1
   - containerd/containerd
       Copyright The containerd Authors
       v2.2.3: cave-cri
-      files that say they are ported: 5
+      files that say they are ported: 6
   - coredns/coredns
       Copyright 2016-2020 The CoreDNS authors and contributors
       v1.14.3: cave-dns
@@ -191,12 +200,14 @@ Apache-2.0:
   - delta-io/delta-rs
       0.18.0: cave-lakehouse
   - DependencyTrack/dependency-track
-      Copyright the authors of DependencyTrack/dependency-track
+      Copyright (c) OWASP Foundation. All Rights Reserved.
       v4.11.0: cave-vulns
       v4.11.6: cave-sbom
       files that say they are ported: 33
   - distribution/distribution
+      Copyright the authors of distribution/distribution
       v3.1.1: cave-registry
+      files that say they are ported: 1
   - etcd-io/etcd
       Copyright The etcd Authors
       v3.7.5: cave-etcd, cave-ha
@@ -213,15 +224,17 @@ Apache-2.0:
       k8saudit-0.7.0: cave-falco
       files that say they are ported: 1
   - FerretDB/FerretDB
+      Copyright 2021 FerretDB Inc.
       v2.0.0: cave-docdb
+      files that say they are ported: 2
   - firecracker-microvm/firecracker
-      Copyright the authors of firecracker-microvm/firecracker
+      Copyright 2017-2020 Amazon.com, Inc. or its affiliates. All Rights Reserved. Portions Copyright 2017 The Chromium OS Authors. All rights reserved.
       v1.15.1: cave-sandbox
       files that say they are ported: 3
   - goharbor/harbor
       Copyright Project Harbor Authors
       v2.10.0: cave-artifacts
-      files that say they are ported: 22
+      files that say they are ported: 23
   - google/gvisor
       Copyright The gVisor Authors
       release-20260520.0: cave-sandbox
@@ -233,12 +246,12 @@ Apache-2.0:
   - istio/istio
       Copyright Istio Authors
       1.30.0: cave-mesh
-      files that say they are ported: 3
+      files that say they are ported: 4
   - jaegertracing/jaeger
       Copyright 2015-2019 The Jaeger Project Authors
       v1.52.0: cave-trace
       v2.17.0: cave-tracing
-      files that say they are ported: 1
+      files that say they are ported: 2
   - kata-containers/kata-containers
       Copyright (c) Intel Corporation; Copyright (c) HyperHQ Inc.
       3.31.0: cave-sandbox
@@ -246,26 +259,27 @@ Apache-2.0:
   - kedacore/keda
       Copyright 2020 The KEDA Authors
       v2.16.1: cave-keda
-      files that say they are ported: 12
+      files that say they are ported: 13
   - keycloak/keycloak
       Copyright Red Hat, Inc. and/or its affiliates
       v22.0.0: cave-auth
-      files that say they are ported: 126
+      files that say they are ported: 132
   - knative/eventing
       Copyright The Knative Authors
-      files that say they are ported: 1
+      files that say they are ported: 4
   - knative/serving
       Copyright The Knative Authors
       knative-v1.22.0: cave-knative
-      files that say they are ported: 1
+      files that say they are ported: 2
   - Kong/kong
+      Copyright 2016-2026 Kong Inc.
       3.9.1: cave-gateway
   - kubernetes-sigs/cluster-api
       v1.6.0: cave-cluster
   - kubernetes-sigs/karpenter
       Copyright The Kubernetes Authors
       v1.4.0: cave-karpenter
-      files that say they are ported: 5
+      files that say they are ported: 6
   - kubernetes-sigs/structured-merge-diff
       Copyright The Kubernetes Authors
       v6.3.0: cave-apiserver
@@ -274,11 +288,11 @@ Apache-2.0:
       v1.36.0: cave-apiserver, cave-cloud-controller-manager, cave-controller-manager, cave-kube-proxy, cave-kubelet, cave-scheduler, cave-admission
       files that say they are ported: 22
   - kubescape/kubescape
-      Copyright the authors of kubescape/kubescape
+      Copyright 2021-2025, the Kubescape Authors. All rights reserved.
       v4.0.8: cave-bench
       files that say they are ported: 2
   - kubevirt/kubevirt
-      Copyright the authors of kubevirt/kubevirt
+      Copyright The KubeVirt Authors
       v1.8.2: cave-kubevirt
       files that say they are ported: 1
   - kyverno/kyverno
@@ -301,7 +315,7 @@ Apache-2.0:
   - opencost/opencost
       Copyright 2022-2025 Cloud Native Computing Foundation
       v1.108.0: cave-cost, cave-cost-alloc
-      files that say they are ported: 1
+      files that say they are ported: 2
   - prometheus/alertmanager
       Copyright 2013-2015 The Prometheus Authors
       v0.26.0: cave-alerts
@@ -309,7 +323,7 @@ Apache-2.0:
   - prometheus/prometheus
       Copyright 2012-2015 The Prometheus Authors
       v3.3.0: cave-metrics
-      files that say they are ported: 2
+      files that say they are ported: 5
   - sigstore/cosign
       Copyright The Sigstore Authors
       v3.0.6: cave-sign
@@ -319,6 +333,7 @@ Apache-2.0:
   - smallstep/certificates
       Copyright 2020 Smallstep Labs, Inc.
       v0.30.2: cave-acme, cave-pki
+      files that say they are ported: 2
   - spiffe/go-spiffe
       Copyright the authors of spiffe/go-spiffe
       files that say they are ported: 1
@@ -329,13 +344,14 @@ Apache-2.0:
   - tektoncd/pipeline
       Copyright The Tekton Authors
       v0.55.0: cave-pipelines
-      files that say they are ported: 1
+      files that say they are ported: 2
   - Unleash/unleash
+      Copyright 2020 Bricks Software AS
       v5.0.0: cave-flags
   - vmware-tanzu/velero
       Copyright The Velero Contributors
       main: cave-backup
-      files that say they are ported: 2
+      files that say they are ported: 3
   - webauthn4j/webauthn4j
       Copyright 2002-2019 the original author or authors
       files that say they are ported: 16
@@ -345,36 +361,44 @@ Apache-2.0:
   - zaproxy/zaproxy
       Copyright The ZAP Development Team
       v2.14.0: cave-dast
-      files that say they are ported: 15
+      files that say they are ported: 12
+
+BSD-2-Clause:
+  - cilium/cilium/bpf
+      Copyright Authors of Cilium; Copyright (C) 2006 Bob Jenkins; Copyright (C) 2006-2020 Authors of the Linux kernel
+      files that say they are ported: 4
 
 BSD-3-Clause:
   - DefectDojo/django-DefectDojo
-      Copyright the authors of DefectDojo/django-DefectDojo
+      Copyright (c) 2015, DefectDojo Maintainers, All rights reserved
       v2.58.2: cave-vulns
-      files that say they are ported: 2
+      files that say they are ported: 29
   - miekg/dns
       Copyright (c) 2009, The Go Authors. Extensions copyright (c) 2011, Miek Gieben
       v1.1.66: cave-dns
   - redis/redis
-      Copyright the authors of redis/redis
+      Copyright (c) 2006-2020, Salvatore Sanfilippo
       7.2.0: cave-cache
-      files that say they are ported: 2
+      files that say they are ported: 6
   - valkey-io/valkey
+      Copyright (c) 2024-present, Valkey contributors; Copyright (c) 2006-2020, Redis Ltd.
       8.0.0: cave-cache
+      files that say they are ported: 1
 
 BUSL-1.1:
   - hashicorp/terraform
       v1.12.1: cave-infra
 
+ClArtistic:
+  - zaproxy/zaproxy/org.parosproxy
+      Copyright (C) 2003-2006 Chinotec Technologies Company
+      files that say they are ported: 4
+
 EPL-1.0:
   - sonatype/nexus-public
-      Copyright the authors of sonatype/nexus-public
+      Copyright (c) 2008-present Sonatype, Inc.
       release-3.69.0-02: cave-artifacts
       files that say they are ported: 9
-
-GPL-2.0:
-  - manticoresoftware/manticoresearch
-      25.8.2: cave-search
 
 GPL-2.0-or-later:
   - pulp/pulp_ansible
@@ -409,6 +433,11 @@ GPL-3.0:
   - zed-industries/zed
       main: cave-desktop
 
+GPL-3.0-or-later:
+  - manticoresoftware/manticoresearch
+      Copyright (c) 2017-2026, Manticore Software LTD; Copyright (c) 2001-2016, Andrew Aksyonoff; Copyright (c) 2008-2016, Sphinx Technologies Inc
+      25.8.2: cave-search
+
 ISC:
   - pgbouncer/pgbouncer
       1.21.0: cave-rdbms-operator
@@ -420,9 +449,13 @@ LGPL-3.0:
 
 MIT:
   - BerriAI/litellm
+      Copyright (c) 2023 Berri AI
       v1.85.1: cave-llm-gateway
+  - cilium/ebpf
+      Copyright (c) 2017 Nathan Sweet; Copyright (c) 2018, 2019 Cloudflare; Copyright (c) 2019 Authors of Cilium
+      files that say they are ported: 2
   - danny-avila/LibreChat
-      Copyright the authors of danny-avila/LibreChat
+      Copyright (c) 2024 LibreChat
       v0.7.6: cave-chat
       files that say they are ported: 4
   - gitleaks/gitleaks
@@ -430,7 +463,7 @@ MIT:
       v8.29.1: cave-gitleaks
       files that say they are ported: 6
   - Grunny/zap-cli
-      Copyright the authors of Grunny/zap-cli
+      Copyright (c) 2015-2018 Daniel Grunwell
       files that say they are ported: 1
   - langfuse/langfuse
       v3.75.1: cave-ai-obs
@@ -438,15 +471,15 @@ MIT:
       Copyright (c) 2021 Louis Lam
       v1.23.0: cave-status
       v1.23.13: cave-uptime
-      files that say they are ported: 2
+      files that say they are ported: 3
   - microsoft/presidio
-      Copyright the authors of microsoft/presidio
+      Copyright (c) Microsoft Corporation. All rights reserved.
       v2.2.0: cave-pii
       files that say they are ported: 1
   - NousResearch/hermes-agent
       Copyright (c) 2025 Nous Research
       v2026.5.16: cave-hermes
-      files that say they are ported: 3
+      files that say they are ported: 7
   - ollama/ollama
       Copyright (c) Ollama
       v0.3.0: cave-local-llm
@@ -460,7 +493,7 @@ MPL-2.0:
   - openbao/openbao
       Copyright (c) HashiCorp, Inc.; Copyright (c) OpenBao a Series of LF Projects, LLC
       v2.5.4: cave-vault
-      files that say they are ported: 1
+      files that say they are ported: 2
 
 PostgreSQL:
   - postgres/postgres

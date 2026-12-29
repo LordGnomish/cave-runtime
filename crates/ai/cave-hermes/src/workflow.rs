@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from NousResearch/hermes-agent, MIT: Copyright (c) 2025 Nous Research
 //! Workflow checkpoint / resume.
 //!
 //! Ports the recovery half of Hermes' `agent/retry_utils.py` and the
 //! checkpoint pattern that `agent/run_agent.py` uses to survive provider
 //! errors. The MVP layout: a [`Workflow`] is an ordered list of named
 //! steps; advancing the workflow drops a [`Checkpoint`] every time a step
-//! transitions to `Done`. If the process dies, [`Workflow::resume_from`]
+//! transitions to `Done`. If the process dies, `Workflow::resume_from`
 //! replays the journal and seeks to the last incomplete step.
 //!
 //! No tasks run in this module — the planner produces step lists and the
@@ -186,8 +187,8 @@ impl Workflow {
     }
 }
 
-/// Persisted snapshot. Each call to [`save`] writes a JSON blob keyed by
-/// the workflow id; [`load`] reads it back.
+/// Persisted snapshot. Each call to `save` writes a JSON blob keyed by
+/// the workflow id; `load` reads it back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checkpoint {
     pub workflow_id: String,

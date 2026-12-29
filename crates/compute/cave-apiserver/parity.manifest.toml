@@ -663,54 +663,6 @@ file          = "src/api/validate.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
 
-[[tests]]
-upstream_test = "TestPodCreate"
-local_test    = "test_pod_create"
-
-[[tests]]
-upstream_test = "TestPodList"
-local_test    = "test_pod_list"
-
-[[tests]]
-upstream_test = "TestPodDelete"
-local_test    = "test_pod_delete"
-
-[[tests]]
-upstream_test = "TestServiceCreate"
-local_test    = "test_service_create"
-
-[[tests]]
-upstream_test = "TestDeploymentCreate"
-local_test    = "test_deployment_create"
-
-[[tests]]
-upstream_test = "TestDeploymentList"
-local_test    = "test_deployment_list"
-
-[[tests]]
-upstream_test = "TestNamespaceCreate"
-local_test    = "test_namespace_create"
-
-[[tests]]
-upstream_test = "TestNamespaceList"
-local_test    = "test_namespace_list"
-
-[[tests]]
-upstream_test = "TestConfigMapCreate"
-local_test    = "test_configmap_create"
-
-[[tests]]
-upstream_test = "TestSecretCreate"
-local_test    = "test_secret_create"
-
-[[tests]]
-upstream_test = "TestStatefulSetCreate"
-local_test    = "test_statefulset_create"
-
-[[tests]]
-upstream_test = "TestJobCreate"
-local_test    = "test_job_create"
-
 # ── Surface mappings (HTTP) ──────────────────────────────────────────────────
 
 [[surfaces]]
@@ -806,259 +758,67 @@ last_audit   = "2026-05-11"
 # Methodology — see crates/cave-scheduler/parity.manifest.toml head.
 
 [behavioral_parity]
-audit_scope = "labels/selector + fields/selector + namespacelifecycle + admission chain + limitranger + resourcequota (v1.36.0)"
-audit_at    = "2026-05-13"
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apimachinery/pkg/labels/selector_test.go"
-upstream_name  = "TestParse/key_equals_value"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_label_selector_parse_equals_single"
-status         = "ported"
-notes          = "Smoke parse of `key=value` syntax."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apimachinery/pkg/labels/selector_test.go"
-upstream_name  = "TestParse/key_in_set"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_label_selector_parse_in_operator_with_value_set"
-status         = "ported"
-notes          = "Set-based In operator with comma-separated values."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apimachinery/pkg/labels/selector_test.go"
-upstream_name  = "TestMatches/in_operator_present_and_absent"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_label_selector_matches_in_operator_against_present_and_absent_keys"
-status         = "ported"
-notes          = "In never matches when label is absent."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apimachinery/pkg/labels/selector_test.go"
-upstream_name  = "TestMatches/does_not_exist_succeeds_when_absent"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_label_selector_does_not_exist_succeeds_when_absent"
-status         = "ported"
-notes          = "!key (DoesNotExist) matches only when label key is absent."
+audit_scope = "fields/selector + limitranger + resourcequota (v1.36.0)"
+audit_at    = "2026-12-28"
 
 [[upstream_test]]
 upstream_path  = "staging/src/k8s.io/apimachinery/pkg/fields/selector_test.go"
-upstream_name  = "TestSelectorParse/metadata_name_equals"
+upstream_name  = "TestSelectorParse"
 cave_path      = "tests/upstream_port.rs"
 cave_test_name = "upstream_field_selector_parse_equals"
-status         = "ported"
+status         = "partial"
 notes          = "Field selector accepts dotted field paths."
 
 [[upstream_test]]
 upstream_path  = "staging/src/k8s.io/apimachinery/pkg/fields/selector_test.go"
-upstream_name  = "TestSelectorParse/bare_key_rejected"
+upstream_name  = "TestSelectorParse"
 cave_path      = "tests/upstream_port.rs"
 cave_test_name = "upstream_field_selector_rejects_bare_key_without_operator"
-status         = "ported"
+status         = "partial"
 notes          = "Fields don't support Exists-style bare keys (unlike labels)."
 
 [[upstream_test]]
-upstream_path  = "plugin/pkg/admission/namespacelifecycle/admission_test.go"
-upstream_name  = "TestAdmitOnlyAllowsRequestsForSystemUsers/non_system_denied"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_namespace_lifecycle_denies_kube_system_writes_by_non_system_user"
-status         = "ported"
-notes          = "Non-system user writing kube-system → 403."
-
-[[upstream_test]]
-upstream_path  = "plugin/pkg/admission/namespacelifecycle/admission_test.go"
-upstream_name  = "TestAdmitOnlyAllowsRequestsForSystemUsers/system_user_allowed"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_namespace_lifecycle_allows_kube_system_writes_by_system_user"
-status         = "ported"
-notes          = "system: prefix user writing kube-system → allow."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/validating/dispatcher_test.go"
-upstream_name  = "TestDispatch/deny_short_circuits"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_admission_chain_validating_deny_short_circuits_to_deny"
-status         = "ported"
-notes          = "First validator denies → no further validators called, deny is final."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/mutating/dispatcher_test.go"
-upstream_name  = "TestDispatch/mutating_runs_before_validating"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_admission_chain_mutating_runs_before_validating"
-status         = "ported"
-notes          = "Mutating phase visits hooks before validating phase."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/mutating/dispatcher_test.go"
-upstream_name  = "cave-specific:rogue_mutator_alters_tenant_id"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_admission_chain_rejects_mutator_that_alters_tenant_id"
-status         = "ported"
-notes          = "cave Charter invariant on top of upstream — mutator must not alter tenant_id."
-
-[[upstream_test]]
 upstream_path  = "plugin/pkg/admission/limitranger/admission_test.go"
-upstream_name  = "TestMergePodResourceRequirements/default_request_filled_when_absent"
+upstream_name  = "TestMergePodResourceRequirements"
 cave_path      = "tests/upstream_port.rs"
 cave_test_name = "upstream_limit_ranger_applies_default_request_when_absent"
-status         = "ported"
+status         = "partial"
 notes          = "Default requests + limits applied when caller omitted them."
 
 [[upstream_test]]
 upstream_path  = "plugin/pkg/admission/limitranger/admission_test.go"
-upstream_name  = "TestPodLimitFunc/below_min_rejected"
+upstream_name  = "TestPodLimitFunc"
 cave_path      = "tests/upstream_port.rs"
 cave_test_name = "upstream_limit_ranger_validate_container_rejects_below_min"
-status         = "ported"
+status         = "partial"
 notes          = "Container CPU request below LimitRange min → Below error."
 
 [[upstream_test]]
 upstream_path  = "plugin/pkg/admission/limitranger/admission_test.go"
-upstream_name  = "TestPodLimitFunc/ratio_exceeded_rejected"
+upstream_name  = "TestPodLimitFunc"
 cave_path      = "tests/upstream_port.rs"
 cave_test_name = "upstream_limit_ranger_validate_container_rejects_ratio_exceeded"
-status         = "ported"
+status         = "partial"
 notes          = "limit/request ratio > max → RatioExceeded error."
 
 [[upstream_test]]
 upstream_path  = "plugin/pkg/admission/resourcequota/admission_test.go"
-upstream_name  = "TestAdmissionIgnoresDelete/used_plus_want_over_hard_rejected"
+upstream_name  = "TestAdmitExceedQuotaLimit"
 cave_path      = "tests/upstream_port.rs"
 cave_test_name = "upstream_resource_quota_denies_when_used_plus_want_exceeds_hard"
-status         = "ported"
+status         = "partial"
 notes          = "used + want > hard → QuotaError::Exceeded."
 
 [[upstream_test]]
 upstream_path  = "plugin/pkg/admission/resourcequota/admission_test.go"
-upstream_name  = "TestAdmissionIgnoresDelete/under_hard_allowed"
+upstream_name  = "TestAdmitBelowQuotaLimit"
 cave_path      = "tests/upstream_port.rs"
 cave_test_name = "upstream_resource_quota_allows_when_under_hard_limit"
-status         = "ported"
+status         = "partial"
 notes          = "used + want < hard → ok()."
 
 # Honest "still missing" entries — declared in the audit scope but
 # not yet ported.
 
-[[upstream_test]]
-upstream_path  = "plugin/pkg/admission/resourcequota/admission_test.go"
-upstream_name  = "TestAdmissionPodResources/extended_resources"
-cave_path      = "—"
-cave_test_name = "—"
-status         = "missing"
-notes          = "Extended-resource quota tracking (nvidia.com/gpu, hugepages-2Mi) not yet wired into extract_quota_requests."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/validating/dispatcher_test.go"
-upstream_name  = "TestPolicyEvaluation/messageExpression"
-cave_path      = "—"
-cave_test_name = "—"
-status         = "missing"
-notes          = "VAP messageExpression CEL field not yet evaluated (see cel_eval.rs deferred list)."
-
 # ── Batch 3 upstream tests (2026-05-14) ──────────────────────────────────────
 # Appended to the existing [behavioral_parity] audit.
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter_test.go"
-upstream_name  = "TestConvert/stamps_desired_api_version"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_core_converter_stamps_desired_api_version"
-status         = "ported"
-notes          = "Converter rewrites apiVersion to the request's desired_api_version."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter_test.go"
-upstream_name  = "cave-specific:preserves_tenant_id_invariant"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_core_converter_preserves_tenant_id_through_conversion"
-status         = "ported"
-notes          = "cave Charter — tenant_id MUST survive version transitions."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter_test.go"
-upstream_name  = "TestConvert/applies_field_rename"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_core_converter_applies_field_rename_rule"
-status         = "ported"
-notes          = "Registered rename rule rewrites the field name while preserving the value."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apimachinery/pkg/util/managedfields/internal/structuredmerge_test.go"
-upstream_name  = "TestApply/first_apply_assigns_ownership"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_ssa_first_apply_assigns_field_ownership"
-status         = "ported"
-notes          = "Initial Apply registers manager + field set; owner_of returns the manager."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apimachinery/pkg/util/managedfields/internal/structuredmerge_test.go"
-upstream_name  = "TestApply/conflict_when_field_owned"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_ssa_conflict_emitted_when_field_owned_by_other_manager"
-status         = "ported"
-notes          = "Second manager → ApplyOutcome::Conflicts with AppliedBy reason."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apimachinery/pkg/util/managedfields/internal/structuredmerge_test.go"
-upstream_name  = "TestApply/force_transfers_ownership"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_ssa_force_transfers_ownership_and_logs_transfer"
-status         = "ported"
-notes          = "force=true rewrites ownership + records OwnershipTransfer in audit log."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apimachinery/pkg/util/managedfields/internal/structuredmerge_test.go"
-upstream_name  = "TestUpdate/seeds_UpdatedBy_conflict_reason"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_ssa_update_seeds_updated_by_conflict_reason"
-status         = "ported"
-notes          = "record_update (imperative path) → next Apply sees ConflictReason::UpdatedBy."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apimachinery/pkg/util/managedfields/internal/structuredmerge_test.go"
-upstream_name  = "cave-specific:tenant_scoping_isolates_ownership"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_ssa_tenant_scoped_entries_do_not_cross_tenant"
-status         = "ported"
-notes          = "cave Charter — same uid across tenants does not produce cross-tenant conflict."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apimachinery/pkg/util/managedfields/internal/structuredmerge_test.go"
-upstream_name  = "TestEntries/lists_active_managers"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_ssa_entries_lists_active_managers_in_registration_order"
-status         = "ported"
-notes          = "entries() returns all live ManagedFieldsEntry for an ObjectKey."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apimachinery/pkg/api/meta/discovery_test.go"
-upstream_name  = "TestDiscoveryGroupList/register_and_list_round_trips"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_discovery_register_and_list_round_trips"
-status         = "ported"
-notes          = "register_resources + list_for round-trip the APIResourceList."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/apiserver/pkg/endpoints/discovery/group_test.go"
-upstream_name  = "cave-specific:cross_tenant_isolation"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_discovery_cross_tenant_lookup_is_isolated"
-status         = "ported"
-notes          = "cross-tenant list_for + aggregated_for_tenant return None / empty."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/kube-openapi/pkg/handler3/handler_test.go"
-upstream_name  = "TestOpenAPIV3/register_then_fetch_schema"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_discovery_openapi_v3_schema_round_trips"
-status         = "ported"
-notes          = "register_schema + schema_for round-trip the OpenAPI v3 shape (type, required, properties)."
-
-[[upstream_test]]
-upstream_path  = "staging/src/k8s.io/kube-openapi/pkg/handler3/handler_test.go"
-upstream_name  = "TestOpenAPIV3Discovery/index_includes_hash_query"
-cave_path      = "tests/upstream_port_batch3.rs"
-cave_test_name = "upstream_discovery_openapi_v3_index_url_includes_hash_query"
-status         = "ported"
-notes          = "/openapi/v3 index URL shape: serverRelativeURL with `?hash=…` query param."

@@ -3,8 +3,7 @@
 //! Aggregation pipeline — deep stages.
 //!
 //! Parity with the chapter "Aggregation Stages" of the manual of
-//! MongoDB 7.0 and the FerretDB Go translator's
-//! `internal/handlers/pg/aggregation/*` equivalents.
+//! MongoDB 7.0.
 //!
 //! Stages implemented here:
 //!

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from jaegertracing/jaeger, Apache-2.0: Copyright 2015-2019 The Jaeger Project Authors
 //
 //! Strict-TDD RED test for the synthetic trace generator (jaeger
 //! `internal/tracegen/worker.go` + `config.go`, v1.52.0).

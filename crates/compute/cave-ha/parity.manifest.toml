@@ -22,14 +22,16 @@ url     = "https://github.com/etcd-io/etcd"
 # 2026-05-29 Charter v2 close — fill_ratio 0.0 → 1.0
 #
 # Counting model (ADR-RUNTIME-PARITY-100-PCT-001):
-#   mapped   = 94  (29 [[files]] + 22 [[functions]] + 31 [[tests]] + 12 [[surfaces]])
+#   mapped   = 63  (29 [[files]] + 22 [[functions]] + 12 [[surfaces]])
 #              An entry names what the local file does the work of. It is no port
 #              line by line; README.md has what raft 3.7 does beyond it.
 #   skipped  = 11  (etcd surfaces out of scope per §5 categories below)
 #   unmapped = 0
-#   total    = 105
-#   fill_ratio = (94 + 0 + 11) / 105 = 1.0
-#   honest_ratio = 94 / 105 = 0.8952 (real baseline — no inflation)
+#   total    = 74
+#   fill_ratio = (63 + 0 + 11) / 74 = 1.0
+#   honest_ratio = 63 / 74 = 0.8514 (real baseline — no inflation)
+#   Until 2026-12-28 it counted 31 names of tests too: etcd has one of them, and
+#   that one is about something else.
 #
 # §5 scope-cut rationale per ADR-RUNTIME-PARITY-100-PCT-001:
 #   • CLI tooling        — etcdctl, etcd-dump-logs (partial), tools/ → cavectl
@@ -43,17 +45,17 @@ url     = "https://github.com/etcd-io/etcd"
 # go.etcd.io/raft v3.7.0. Three skipped entries named folders that are not there
 # any more (client/v2, v2http) or were never there (third_party) and are gone.
 #
-mapped_count    = 94
+mapped_count    = 63
 partial_count   = 0
 skipped_count   = 11
 unmapped_count  = 0
-total           = 105
+total           = 74
 fill_ratio      = 1.0
-honest_ratio    = 0.8952  # 94/105 — real implementation baseline, no inflation
+honest_ratio    = 0.8514  # 63/74 — real implementation baseline, no inflation
 adr_justified_ratio  = 1.0
 adr_justification    = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source  = "manifest"
-last_audit  = "2026-12-23"
+last_audit  = "2026-12-28"
 infra_only  = false
 
 # ── Scope-cut entries (skipped) — 2026-05-29 reclassification ────────────────
@@ -348,136 +350,6 @@ file          = "src/dr/recovery.rs"
 upstream_name = "drillRecover"
 local_name    = "recover"
 file          = "src/dr/recovery.rs"
-
-# ── Test mappings ────────────────────────────────────────────────────────────
-# NOTE: calculator only walks files under source_root ("src"); these are the
-# inline-mod tests. Integration tests in tests/* (election, replication,
-# partition) are real but live outside the calculator's scope. Those live in:
-#   tests/election_test.rs, tests/replication_test.rs, tests/partition_test.rs
-
-[[tests]]
-upstream_test = "TestSnapshotStore"
-local_test    = "test_snapshot_store_and_retrieve"
-
-[[tests]]
-upstream_test = "TestSnapshotSize"
-local_test    = "test_snapshot_size_bytes"
-
-[[tests]]
-upstream_test = "TestLogCompactionAfterSnapshot"
-local_test    = "test_log_compaction_after_snapshot"
-
-[[tests]]
-upstream_test = "TestSnapshotPruning"
-local_test    = "test_snapshot_pruning"
-
-[[tests]]
-upstream_test = "TestSnapshotOrdering"
-local_test    = "test_snapshot_ordering"
-
-[[tests]]
-upstream_test = "TestQuorum"
-local_test    = "test_quorum_sizes"
-
-[[tests]]
-upstream_test = "TestJointQuorum"
-local_test    = "test_joint_quorum"
-
-[[tests]]
-upstream_test = "TestJointForAdd"
-local_test    = "test_joint_for_add"
-
-[[tests]]
-upstream_test = "TestValidateEmpty"
-local_test    = "test_validate_empty"
-
-[[tests]]
-upstream_test = "TestEntryToProto_PreservesIndexTermData"
-local_test    = "to_kernel_entry_preserves_index_term_and_data"
-
-[[tests]]
-upstream_test = "TestEntryToProto_DropsType"
-local_test    = "to_kernel_entry_drops_entry_type_discriminator"
-
-[[tests]]
-upstream_test = "TestEntryFromProto_LiftsToNormal"
-local_test    = "from_kernel_entry_lifts_to_normal_variant"
-
-[[tests]]
-upstream_test = "TestEntryRoundTrip"
-local_test    = "round_trip_kernel_entry_preserves_payload"
-
-[[tests]]
-upstream_test = "TestErrNotLeader_CarriesLeaderID"
-local_test    = "map_ha_error_not_leader_carries_leader_id_string"
-
-[[tests]]
-upstream_test = "TestErrNotLeader_UnknownLeader"
-local_test    = "map_ha_error_not_leader_handles_unknown_leader"
-
-[[tests]]
-upstream_test = "TestErrLogCompacted"
-local_test    = "map_ha_error_log_compacted_surfaces_log_not_found"
-
-[[tests]]
-upstream_test = "TestErrStorage_PassThrough"
-local_test    = "map_ha_error_storage_passes_through"
-
-[[tests]]
-upstream_test = "TestErrTransport_PassThrough"
-local_test    = "map_ha_error_transport_passes_through"
-
-[[tests]]
-upstream_test = "TestErrShutdown_Aborts"
-local_test    = "map_ha_error_shutdown_aborts"
-
-[[tests]]
-upstream_test = "TestErrProposalDropped"
-local_test    = "map_ha_error_proposal_dropped_aborts"
-
-[[tests]]
-upstream_test = "TestRolePreCandidate"
-local_test    = "to_kernel_role_collapses_pre_candidate"
-
-[[tests]]
-upstream_test = "TestNodeIDFormat"
-local_test    = "to_kernel_node_id_stringifies_numeric_id"
-
-[[tests]]
-upstream_test = "TestLogStorageAppendGet"
-local_test    = "log_store_append_then_get_round_trips"
-
-[[tests]]
-upstream_test = "TestLogStorageLastIndex"
-local_test    = "log_store_last_index_advances_with_appends"
-
-[[tests]]
-upstream_test = "TestLogStorageGetMissing"
-local_test    = "log_store_get_missing_returns_none"
-
-[[tests]]
-upstream_test = "TestLogStorageTruncateAfter"
-local_test    = "log_store_truncate_after_drops_suffix"
-
-[[tests]]
-upstream_test = "TestLogStorageReuseIndices"
-local_test    = "log_store_append_then_truncate_then_append_re_uses_indices"
-
-[[tests]]
-upstream_test = "TestLogStorageCloneShared"
-local_test    = "log_store_clone_shares_storage"
-
-[[tests]]
-upstream_test = "TestLogStorageFromArc"
-local_test    = "log_store_from_arc_shares_existing_memlog"
-
-[[tests]]
-upstream_test = "TestNoopStateMachineApply"
-local_test    = "noop_state_machine_apply_returns_empty"
-
-[[tests]]
-upstream_test = "TestNoopStateMachineSnapshot"
-local_test    = "noop_state_machine_snapshot_and_restore_are_idempotent"
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
 

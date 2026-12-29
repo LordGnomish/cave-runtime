@@ -367,20 +367,12 @@ upstream_test = "TestV3PutOverwrite"
 local_test    = "test_kv_put_overwrite"
 
 [[tests]]
-upstream_test = "TestV3RangeWithRev"
-local_test    = "test_kv_range_with_rev"
-
-[[tests]]
 upstream_test = "TestV3DeleteRange"
 local_test    = "test_kv_delete_range"
 
 [[tests]]
 upstream_test = "TestV3TxnTooManyOps"
 local_test    = "test_kv_txn_too_many_ops"
-
-[[tests]]
-upstream_test = "TestV3TxnAtomicity"
-local_test    = "test_txn_atomicity"
 
 [[tests]]
 upstream_test = "TestV3WatchFromCurrentRevision"
@@ -391,10 +383,6 @@ upstream_test = "TestV3WatchCancelSynced"
 local_test    = "test_watch_cancel_synced"
 
 [[tests]]
-upstream_test = "TestV3LeaseGrant"
-local_test    = "test_lease_grant"
-
-[[tests]]
 upstream_test = "TestV3LeaseRevoke"
 local_test    = "test_lease_revoke"
 
@@ -402,91 +390,18 @@ local_test    = "test_lease_revoke"
 upstream_test = "TestV3LeaseKeepAlive"
 local_test    = "test_lease_keepalive"
 
-[[tests]]
-upstream_test = "TestV3AuthEnable"
-local_test    = "test_auth_enable"
-
-[[tests]]
-upstream_test = "TestV3AuthUserAdd"
-local_test    = "test_auth_user_add"
-
-[[tests]]
-upstream_test = "TestV3AuthRoleAdd"
-local_test    = "test_auth_role_add"
-
-[[tests]]
-upstream_test = "TestV3AuthPermission"
-local_test    = "test_auth_permission"
-
-[[tests]]
-upstream_test = "TestV3RevisionMonotonicity"
-local_test    = "test_revision_monotonicity"
-
 # v3.6 raft membership / joint consensus
+
 [[tests]]
 upstream_test = "TestMemberPromote"
 local_test    = "test_member_promote_learner_to_voter"
 
-[[tests]]
-upstream_test = "TestMemberPromoteRejectsNonLearner"
-local_test    = "test_member_promote_rejects_voter"
-
-[[tests]]
-upstream_test = "TestEnterJointConfChange"
-local_test    = "test_enter_joint_config_with_adds"
-
-[[tests]]
-upstream_test = "TestLeaveJointConfChange"
-local_test    = "test_leave_joint_commits_new_config"
-
-[[tests]]
-upstream_test = "TestJointQuorumLargestOfBoth"
-local_test    = "test_joint_quorum_uses_both_configs"
-
 # v3.6 watch multiplexer
-[[tests]]
-upstream_test = "TestV3WatchMultipleStreams"
-local_test    = "test_watch_multiplex_per_id_filtering"
-
-[[tests]]
-upstream_test = "TestV3WatchCancel"
-local_test    = "test_watch_cancel_drops_subscription"
-
-[[tests]]
-upstream_test = "TestV3WatchProgressNotify"
-local_test    = "test_watch_progress_notify"
 
 # v3.6 snapshot
-[[tests]]
-upstream_test = "TestSnapshotChunked"
-local_test    = "test_snapshot_stream_chunks"
-
-[[tests]]
-upstream_test = "TestSnapshotChecksum"
-local_test    = "test_snapshot_includes_sha256_checksum"
-
-[[tests]]
-upstream_test = "TestSnapshotRestore"
-local_test    = "test_restore_snapshot_recovers_state"
 
 # ── sweep-001 — +61 ported parity tests (2026-05-01) ─────────────────────────
 # MVCC: revision header / monotonicity / put-overwrite semantics
-
-[[tests]]
-upstream_test = "TestKVPutOnHeader"
-local_test    = "etcd_parity_put_response_header_revision_is_post_put"
-
-[[tests]]
-upstream_test = "TestKVDeleteOnHeader"
-local_test    = "etcd_parity_delete_response_header_advances_revision"
-
-[[tests]]
-upstream_test = "TestKVRevisionStrictlyIncreases"
-local_test    = "etcd_parity_revision_strictly_increases_across_kv_ops"
-
-[[tests]]
-upstream_test = "TestKVPutOverwriteSemantics"
-local_test    = "etcd_parity_put_creates_then_updates_records_distinct_revs"
 
 # Range edge cases
 
@@ -494,107 +409,11 @@ local_test    = "etcd_parity_put_creates_then_updates_records_distinct_revs"
 upstream_test = "TestKVRangeBadRev"
 local_test    = "etcd_parity_range_at_future_revision_returns_empty_for_unknown_key"
 
-[[tests]]
-upstream_test = "TestKVRangeSingleKey"
-local_test    = "etcd_parity_range_empty_range_end_means_single_key"
-
-[[tests]]
-upstream_test = "TestKVRangeLimitZero"
-local_test    = "etcd_parity_range_limit_zero_means_no_limit"
-
-[[tests]]
-upstream_test = "TestKVRangeSorted"
-local_test    = "etcd_parity_range_keys_returned_sorted_lexicographically"
-
 # Txn
-
-[[tests]]
-upstream_test = "TestV3TxnSuccessMultipleOps"
-local_test    = "etcd_parity_txn_success_applies_multiple_ops"
-
-[[tests]]
-upstream_test = "TestV3TxnMixedOps"
-local_test    = "etcd_parity_txn_mixes_put_and_delete_in_success_branch"
-
-[[tests]]
-upstream_test = "TestV3TxnFailureBranch"
-local_test    = "etcd_parity_txn_failure_branch_runs_when_compare_fails"
-
-[[tests]]
-upstream_test = "TestV3TxnNoFailureWhenSuccess"
-local_test    = "etcd_parity_txn_does_not_apply_failure_when_compare_passes"
-
-[[tests]]
-upstream_test = "TestV3TxnCompareNotEqual"
-local_test    = "etcd_parity_txn_compare_value_not_equal_on_mismatch"
-
-[[tests]]
-upstream_test = "TestV3TxnCreateIfNotExists"
-local_test    = "etcd_parity_txn_compare_version_zero_for_nonexistent_key"
-
-[[tests]]
-upstream_test = "TestV3TxnAtomicityConcurrent"
-local_test    = "etcd_parity_txn_serialises_via_lock_under_concurrent_writers"
 
 # Watch
 
-[[tests]]
-upstream_test = "TestV3WatchReplaysAtStartRev"
-local_test    = "etcd_parity_watch_replays_events_at_or_after_start_revision"
-
-[[tests]]
-upstream_test = "TestV3WatchFilterRange"
-local_test    = "etcd_parity_watch_filters_other_keys_in_range"
-
-[[tests]]
-upstream_test = "TestV3WatchSingleKey"
-local_test    = "etcd_parity_watch_single_key_match_excludes_neighbors"
-
-[[tests]]
-upstream_test = "TestV3WatchUniqueIDs"
-local_test    = "etcd_parity_watch_returns_unique_id_each_call"
-
-[[tests]]
-upstream_test = "TestV3WatchDeleteEvents"
-local_test    = "etcd_parity_watch_includes_delete_events_in_replay"
-
-[[tests]]
-upstream_test = "TestV3WatchSkipCompacted"
-local_test    = "etcd_parity_watch_replay_skips_compacted_revisions"
-
-[[tests]]
-upstream_test = "TestV3WatchNoReplay"
-local_test    = "etcd_parity_watch_no_replay_when_no_start_revision"
-
 # Lease
-
-[[tests]]
-upstream_test = "TestV3LeaseGrantExplicitID"
-local_test    = "etcd_parity_lease_grant_with_explicit_id_uses_id"
-
-[[tests]]
-upstream_test = "TestV3LeaseRevokeUnknown"
-local_test    = "etcd_parity_lease_revoke_unknown_returns_error"
-
-[[tests]]
-upstream_test = "TestV3LeaseKeepAliveUnknown"
-local_test    = "etcd_parity_lease_keepalive_unknown_returns_error"
-
-[[tests]]
-upstream_test = "TestV3LeaseTimeToLiveKeysOmitted"
-local_test    = "etcd_parity_lease_timetolive_keys_excluded_when_not_requested"
-
-[[tests]]
-upstream_test = "TestV3LeaseTimeToLiveKeysIncluded"
-local_test    = "etcd_parity_lease_timetolive_keys_included_when_requested"
-
-[[tests]]
-upstream_test = "TestV3LeasePutOverwriteReleasesOldLease"
-local_test    = "etcd_parity_lease_put_overwrite_with_different_lease_releases_old"
-
-[[tests]]
-upstream_test = "TestV3LeaseRevokeMissingKey"
-local_test    = "etcd_parity_lease_revoke_does_not_panic_on_missing_keys"
 
 [[tests]]
 upstream_test = "TestV3LeaseLeases"
@@ -602,91 +421,15 @@ local_test    = "etcd_parity_lease_leases_lists_all_active_only"
 
 # Auth
 
-[[tests]]
-upstream_test = "TestAuthTokenAfterDisableEnable"
-local_test    = "etcd_parity_auth_token_invalidated_after_disable_then_reenable"
-
-[[tests]]
-upstream_test = "TestAuthRoleGrantUnknown"
-local_test    = "etcd_parity_auth_role_grant_permission_to_unknown_role_errors"
-
-[[tests]]
-upstream_test = "TestAuthUserGrantUnknownRole"
-local_test    = "etcd_parity_auth_user_grant_role_to_unknown_role_errors"
-
-[[tests]]
-upstream_test = "TestAuthUserGrantUnknownUser"
-local_test    = "etcd_parity_auth_user_grant_role_to_unknown_user_errors"
-
-[[tests]]
-upstream_test = "TestAuthRoleRevokeUnknownPermission"
-local_test    = "etcd_parity_auth_role_revoke_permission_unknown_returns_error"
-
-[[tests]]
-upstream_test = "TestAuthRoleRegrantReplaces"
-local_test    = "etcd_parity_auth_role_grant_permission_replaces_existing_for_same_key"
-
-[[tests]]
-upstream_test = "TestAuthReadwritePermission"
-local_test    = "etcd_parity_auth_readwrite_permission_covers_both_read_and_write"
-
-[[tests]]
-upstream_test = "TestAuthChangePasswordInvalidatesOld"
-local_test    = "etcd_parity_auth_user_changepw_invalidates_old_password"
-
-[[tests]]
-upstream_test = "TestAuthUserDeleteUnknown"
-local_test    = "etcd_parity_auth_user_delete_unknown_errors"
-
-[[tests]]
-upstream_test = "TestAuthRoleDeleteUnknown"
-local_test    = "etcd_parity_auth_role_delete_unknown_errors"
-
 # Alarm
 
-[[tests]]
-upstream_test = "TestV3AlarmNospace"
-local_test    = "etcd_parity_alarm_nospace_type_serialises_correctly"
-
-[[tests]]
-upstream_test = "TestV3AlarmCorruptCoexistsWithNospace"
-local_test    = "etcd_parity_alarm_corrupt_type_can_coexist_with_nospace"
-
-[[tests]]
-upstream_test = "TestV3AlarmActivateIdempotent"
-local_test    = "etcd_parity_alarm_activate_is_idempotent_per_member_type"
-
-[[tests]]
-upstream_test = "TestV3AlarmDeactivateSpecific"
-local_test    = "etcd_parity_alarm_deactivate_specific_alarm_keeps_others"
-
 # Compaction
-
-[[tests]]
-upstream_test = "TestKVCompactIdempotent"
-local_test    = "etcd_parity_compact_idempotent_at_same_revision"
 
 [[tests]]
 upstream_test = "TestKVCompactReserveLastValue"
 local_test    = "etcd_parity_compact_preserves_latest_value_for_each_key"
 
-[[tests]]
-upstream_test = "TestKVCompactResponseHeader"
-local_test    = "etcd_parity_compact_response_carries_header"
-
-[[tests]]
-upstream_test = "TestKVCompactReadAtHigherRev"
-local_test    = "etcd_parity_compact_then_read_at_higher_rev_succeeds"
-
 # Cluster
-
-[[tests]]
-upstream_test = "TestMemberAddUniqueID"
-local_test    = "etcd_parity_member_add_assigns_unique_id"
-
-[[tests]]
-upstream_test = "TestMemberAddLearner"
-local_test    = "etcd_parity_member_add_marks_learner_correctly"
 
 [[tests]]
 upstream_test = "TestMemberUpdate"
@@ -694,51 +437,11 @@ local_test    = "etcd_parity_member_update_changes_peer_urls_only"
 
 # Maintenance
 
-[[tests]]
-upstream_test = "TestKVHashStable"
-local_test    = "etcd_parity_hash_is_stable_for_identical_state"
-
-[[tests]]
-upstream_test = "TestKVHashDiffers"
-local_test    = "etcd_parity_hash_differs_for_different_values"
-
-[[tests]]
-upstream_test = "TestSnapshotBlobNonempty"
-local_test    = "etcd_parity_snapshot_blob_is_nonempty_with_data"
-
-[[tests]]
-upstream_test = "TestStatusHeader"
-local_test    = "etcd_parity_status_carries_revision_and_member_id"
-
 # Header / version invariants
-
-[[tests]]
-upstream_test = "TestResponseHeaderClusterIDStable"
-local_test    = "etcd_parity_response_header_cluster_id_constant"
-
-[[tests]]
-upstream_test = "TestVersionResponse"
-local_test    = "etcd_parity_version_response_contains_versions"
 
 # Boundary conditions
 
-[[tests]]
-upstream_test = "TestKVPutEmptyKey"
-local_test    = "etcd_parity_put_then_range_empty_key_handled"
-
-[[tests]]
-upstream_test = "TestKVPutSpecialChars"
-local_test    = "etcd_parity_put_value_with_special_chars_preserved"
-
-[[tests]]
-upstream_test = "TestKVPutLargeValue"
-local_test    = "etcd_parity_put_large_value_handled"
-
 # MVCC: range_at_revision
-
-[[tests]]
-upstream_test = "TestKVRangeAtCompactedBoundary"
-local_test    = "etcd_parity_range_at_revision_after_compaction_boundary_works"
 
 # ── Surface mappings (HTTP) ──────────────────────────────────────────────────
 
@@ -911,7 +614,6 @@ local_path    = "/api/etcd/v3/cluster/joint/enter"
 kind          = "http"
 upstream_path = "/v3/cluster/joint/leave"
 local_path    = "/api/etcd/v3/cluster/joint/leave"
-
 
 # ═════════════════════════════════════════════════════════════════════════════
 # Package-level inventory (added 2026-05-12 — measured, not self-reported)
@@ -1248,137 +950,3 @@ last_audit   = "2026-05-11"
 
 # ── Upstream test cross-reference (behavioral parity) ────────────────────────
 # Methodology — see crates/cave-scheduler/parity.manifest.toml head.
-
-[behavioral_parity]
-audit_scope = "mvcc/kvstore + etcdserver/txn + lessor + wal"
-audit_at    = "2026-05-13"
-
-[[upstream_test]]
-upstream_path  = "server/storage/mvcc/kvstore_test.go"
-upstream_name  = "TestPut/put_creates_key_with_version_1"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_kv_put_creates_key_at_version_one"
-status         = "ported"
-notes          = "First put → version 1, mod_revision = create_revision."
-
-[[upstream_test]]
-upstream_path  = "server/storage/mvcc/kvstore_test.go"
-upstream_name  = "TestPut/successive_puts_bump_version"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_kv_put_bumps_version_and_mod_revision"
-status         = "ported"
-notes          = "Each put increments version and stamps mod_revision."
-
-[[upstream_test]]
-upstream_path  = "server/storage/mvcc/kvstore_test.go"
-upstream_name  = "TestRange/range_keys_within_window"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_kv_range_returns_keys_in_window"
-status         = "ported"
-notes          = "Range [a, c) returns a + b but not c (half-open interval)."
-
-[[upstream_test]]
-upstream_path  = "server/storage/mvcc/kvstore_test.go"
-upstream_name  = "TestRange/count_only_short_circuits"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_kv_range_count_only_returns_count_without_payload"
-status         = "ported"
-notes          = "count_only → kvs cleared, count populated."
-
-[[upstream_test]]
-upstream_path  = "server/storage/mvcc/kvstore_test.go"
-upstream_name  = "TestDeleteRange/returns_count_and_clears"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_kv_delete_range_removes_key_and_returns_count"
-status         = "ported"
-notes          = "DeleteRange returns deleted count and clears the keys."
-
-[[upstream_test]]
-upstream_path  = "server/etcdserver/txn/txn_test.go"
-upstream_name  = "TestTxnIfValueEqual/equal_runs_success_branch"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_txn_compare_equal_value_runs_success_branch"
-status         = "ported"
-notes          = "Value-equal compare → success branch ops applied."
-
-[[upstream_test]]
-upstream_path  = "server/etcdserver/txn/txn_test.go"
-upstream_name  = "TestTxnIfValueEqual/unequal_runs_failure_branch"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_txn_compare_unequal_runs_failure_branch"
-status         = "ported"
-notes          = "Value-unequal compare → failure branch ops applied."
-
-[[upstream_test]]
-upstream_path  = "server/lease/lessor_test.go"
-upstream_name  = "assignNewLeaseID/returns_positive_int63"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_lease_id_gen_returns_positive_int63"
-status         = "ported"
-notes          = "Lease IDs occupy positive int63 space."
-
-[[upstream_test]]
-upstream_path  = "server/lease/lessor_test.go"
-upstream_name  = "assignNewLeaseID/avoids_taken_ids"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_lease_id_gen_allocate_skips_collisions"
-status         = "ported"
-notes          = "Collision retry path skips taken candidates."
-
-[[upstream_test]]
-upstream_path  = "server/lease/lessor_test.go"
-upstream_name  = "assignNewLeaseID/retry_cap"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_lease_id_gen_allocate_returns_err_when_retries_exhausted"
-status         = "ported"
-notes          = "Hard-coded retry cap of 5 matches upstream."
-
-[[upstream_test]]
-upstream_path  = "server/storage/wal/wal_test.go"
-upstream_name  = "TestSave/monotonic_index_assignment"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_wal_append_entry_assigns_monotonic_index"
-status         = "ported"
-notes          = "Each append_entry assigns last_index+1."
-
-[[upstream_test]]
-upstream_path  = "server/storage/wal/wal_test.go"
-upstream_name  = "TestReopen/preserves_last_entry_index"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_wal_reopen_preserves_last_entry_index"
-status         = "ported"
-notes          = "Restart replays the on-disk WAL and restores last_entry_index."
-
-[[upstream_test]]
-upstream_path  = "server/storage/wal/wal_test.go"
-upstream_name  = "TestRelease/truncate_through_drops_entries"
-cave_path      = "tests/upstream_port.rs"
-cave_test_name = "upstream_wal_truncate_through_drops_entries_up_to_index"
-status         = "ported"
-notes          = "Snapshot-driven truncate keeps only entries with index > snapshot_index."
-
-# Honest "still missing" entries.
-
-[[upstream_test]]
-upstream_path  = "server/storage/mvcc/kvstore_test.go"
-upstream_name  = "TestCompactRevisionDrops"
-cave_path      = "—"
-cave_test_name = "—"
-status         = "missing"
-notes          = "Compaction RevisionCompacted error path not yet ported as upstream cross-ref test."
-
-[[upstream_test]]
-upstream_path  = "server/etcdserver/api/v3rpc/watch_test.go"
-upstream_name  = "TestWatchProgressNotification"
-cave_path      = "—"
-cave_test_name = "—"
-status         = "missing"
-notes          = "Watch progress notification semantics not yet covered behaviourally."
-
-[[upstream_test]]
-upstream_path  = "server/auth/store_test.go"
-upstream_name  = "TestAuthenticate"
-cave_path      = "—"
-cave_test_name = "—"
-status         = "missing"
-notes          = "Auth v3 authenticate flow not yet expressed as upstream-port test."

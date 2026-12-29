@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
 // Ported in part from zaproxy/zaproxy, Apache-2.0: Copyright The ZAP Development Team
+// Ported in part from zaproxy/zaproxy/org.parosproxy, ClArtistic: Copyright (C) 2003-2006 Chinotec Technologies Company
 // Source: zaproxy/zaproxy@v2.14.0
 //   zap/src/main/java/org/zaproxy/zap/network/HttpRequestBody.java
 //   zap/src/main/java/org/zaproxy/zap/network/HttpResponseBody.java

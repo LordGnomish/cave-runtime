@@ -58,12 +58,14 @@ In CI `cargo-deny` compares the licence of every package with the list in
 | `ml-dsa` 0.1 | signatures with ML-DSA (FIPS 204) | cave-auth, cave-certs | Apache-2.0 or MIT | [#64][64], [#74][74] |
 | `percent-encoding` 2 | names in the path of a request | cave-apiserver | MIT or Apache-2.0 | [#63][63] |
 | `rustix` 1 | calls of the kernel | cave-cri, cave-net, cave-kube-proxy, cave-kubelet | Apache-2.0, also with LLVM-exception, or MIT | [#67][67], [#68][68], [#72][72], [#73][73] |
+| `rustls-pki-types` 1 | certificates and keys in PEM | cave-cache | MIT or Apache-2.0 | [#138][138] |
 | `socket2` 0.6 | whether `[::]` hears IPv4 too | cave-runtime | MIT or Apache-2.0 | [#59][59] |
 | `subtle` 2 | comparing in constant time | cave-auth | BSD-3-Clause | [#64][64] |
 | `tonic`, `tonic-prost`, `tonic-prost-build` 0.14 | gRPC for etcd's clients | cave-etcd | MIT | [#76][76] |
 | `unicode-normalization` 0.1 | passwords (RFC 8265) | cave-auth | (MIT or Apache-2.0) and Unicode-3.0 | [#85][85] |
 | `x509-parser` 0.16 | whose a client certificate is | cave-auth, cave-identity, cave-kubelet, cave-runtime | MIT or Apache-2.0 | [#63][63], [#64][64], [#73][73], [#74][74] |
 | `xattr` 1 | attributes of files in layers | cave-cri | MIT or Apache-2.0 | [#67][67] |
+| `yaml_serde` 0.10 | YAML, in place of `serde_yaml`, which has ended | 19 crates, `tools/night-pump` | MIT or Apache-2.0 | [#138][138] |
 | `zeroize` 1 | clearing secrets from memory | cave-auth | Apache-2.0 or MIT | [#64][64] |
 
 ## Alternatives considered
@@ -111,4 +113,5 @@ No code changes. [#83][83] uses `form_urlencoded` in cave-runtime, which is in
 [83]: https://github.com/LordGnomish/cave-runtime/pull/83
 [85]: https://github.com/LordGnomish/cave-runtime/pull/85
 [108]: https://github.com/LordGnomish/cave-runtime/pull/108
+[138]: https://github.com/LordGnomish/cave-runtime/pull/138
 [no-ffi]: ADR-RUNTIME-SANDBOX-NO-FFI-001-no-unsafe-kernel-out-of-process-policy.md

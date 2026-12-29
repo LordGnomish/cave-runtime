@@ -26,7 +26,7 @@ pub mod ollama_extras;
 /// OpenAI-compatible client (chat / completions / embeddings / models).
 pub mod openai_compat;
 
-/// Prompt template engine — substitution + if + range subset of Go-template.
+// Prompt template engine — substitution + if + range subset of Go-template.
 pub mod prompt_template;
 
 /// Async inference backend trait + Ollama + OpenAI-compat adapters + registry.

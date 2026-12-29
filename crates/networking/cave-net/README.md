@@ -18,7 +18,7 @@ what works on a node.
 
 ## Upstream
 
-- [cilium/cilium](https://github.com/cilium/cilium) (License: Apache-2.0), tracked at version `v1.19.3`.
+- [cilium/cilium](https://github.com/cilium/cilium) (License: Apache-2.0), tracked at version `v1.20.6`.
 
 
 ## Public surface

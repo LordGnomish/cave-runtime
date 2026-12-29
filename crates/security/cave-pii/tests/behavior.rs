@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-// Ported in part from microsoft/presidio, MIT: Copyright the authors of microsoft/presidio
+// Ported in part from microsoft/presidio, MIT: Copyright (c) Microsoft Corporation. All rights reserved.
 //! Behavioral integration tests for cave-pii.
 //!
 //! These pin behaviors ported from Microsoft Presidio v2.2.0 onto cave's

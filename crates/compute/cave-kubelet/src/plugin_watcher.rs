@@ -11,7 +11,7 @@
 //!
 //! Registration handshake:
 //!
-//!   1. Plugin drops a unix socket at <plugins_registry>/<name>.sock and
+//!   1. Plugin drops a unix socket at `<plugins_registry>/<name>.sock` and
 //!      the kubelet emits a CREATE event.
 //!   2. Watcher dials the socket and calls `GetInfo` ⇒ {type, name,
 //!      endpoint, supported_versions}.

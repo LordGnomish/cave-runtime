@@ -14,6 +14,9 @@ in a line of its own near the top:
 
     // Ported in part from <project>, <licence>: <copyright>
 
+A part of a project that has another licence is a project of its own there, with
+the name of the part behind that of the project: cilium/cilium/bpf.
+
 How a crate came to be is `method` in the [upstream] of its manifest, see METHODS.
 """
 import re
@@ -65,6 +68,22 @@ SAYS_PORTED = re.compile(
     )""",
     re.X | re.M,
 )
+# The same said with a verb: "Ports OnCall's Slack bot", "we port the shape". Such
+# a sentence goes over several lines, so whole paragraphs are looked at.
+PORTS = re.compile(
+    r"""(?:^|[.:]\ )Ports\ (?!of\b|that\b)\S
+      | \b(?:[Ww]e|[Tt]hese(?:\ \w+)?|[Ss]everal)\ port\ \S
+      | \b[Tt]his\ (?:module|implementation)\ ports\ \S
+      | \bthat\ ports?\ upstream\b
+      | \b[Tt]his\ port\ (?:covers|focuses|mirrors|models)\b
+      | \b[Ss]cope\ (?:of|for)\ this\ port\b
+      | \b[Pp]orted\ (?:faithfully|field-by-field|here\ as)\b
+      | ,\ ported\.
+      | \bport\ of\ the\ [A-Z]""",
+    re.X | re.M,
+)
+# "Source: <project>@<version> <file>" is the same without a verb.
+SOURCE = re.compile(r"^\s*//[/!]?\s*Source(?: upstream)?:.*", re.M)
 # These words are there and nothing is ported.
 NOT_PORTED = {
     "crates/compute/cave-controller-manager/src/types.rs",  # What a citation is.
@@ -117,6 +136,23 @@ def copyright_of(project, projects):
     return projects[project].get("copyright", f"Copyright the authors of {project}")
 
 
+def whole(project):
+    """The project that a part with another licence belongs to."""
+    return "/".join(project.split("/")[:2])
+
+
+def paragraphs(text):
+    """What the comments of a file say, each paragraph in one line."""
+    said = [m[1].strip() if (m := re.match(r"\s*//[/!]?(.*)", line)) else "" for line in text.splitlines()]
+    return re.sub(r"(?<=.)\n(?=.)", " ", "\n".join(said))
+
+
+def sources(text, projects):
+    """The projects that a file names as its source."""
+    named = " ".join(SOURCE.findall(text))
+    return {p for p in projects if re.search(rf"(?<![\w/.-]){re.escape(p)}(?![\w/-])", named)}
+
+
 def ported_files(folder, root, projects, wrong):
     """[(file, [project])] of a crate, for the files that have the line"""
     found = []
@@ -133,8 +169,10 @@ def ported_files(folder, root, projects, wrong):
                 wrong.append(f"{name}: {project} has another licence or copyright in {PROJECTS}")
         if lines:
             found.append((name, [project for project, _, _ in lines]))
-        elif name not in NOT_PORTED and SAYS_PORTED.search(text):
+        elif name not in NOT_PORTED and (SAYS_PORTED.search(text) or PORTS.search(paragraphs(text))):
             wrong.append(f"{name}: says that it is ported and has no line `// Ported in part from ...`")
+        for project in sorted(sources(text, projects) - {whole(project) for project, _, _ in lines}):
+            wrong.append(f"{name}: names {project} as its source and has no line `// Ported in part from ...` for it")
     return found
 
 
@@ -195,7 +233,7 @@ def notice(crates, projects):
     by_licence = defaultdict(list)
     for project in sorted(used.keys() | files.keys(), key=str.lower):
         by_licence[projects[project]["license"]].append(project)
-    lines = [f"Projects: {len(used.keys() | files.keys())}"]
+    lines = [f"Projects: {len({whole(project) for project in used.keys() | files.keys()})}"]
     for licence in sorted(by_licence):
         lines += ["", f"{licence}:"]
         for project in by_licence[licence]:

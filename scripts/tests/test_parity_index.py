@@ -68,6 +68,26 @@ class Check(unittest.TestCase):
                 if figure:
                     self.assertEqual(entry["behavioral_parity"], 0.8)
 
+    def test_a_list_of_what_is_ported_alone_gives_no_ratio(self):
+        """It would be 100 % of what somebody has chosen to name."""
+        self.tests_of_etcd(*["ported"] * 14)
+        self.assertNotIn("behavioral_parity", self.write()["cave-etcd"])
+        self.tests_of_etcd("partial", *["ported"] * 14)
+        self.assertIn("behavioral_parity", self.write()["cave-etcd"])
+
+    def test_a_test_that_several_of_ours_follow_is_one_test(self):
+        path = next(self.root.glob("crates/*/cave-etcd/parity.manifest.toml"))
+        path.write_text(path.read_text().split("[[upstream_test]]")[0] + "".join(
+            f'\n[[upstream_test]]\nupstream_name = "Test{name}"\nstatus = "{status}"\n'
+            for name, status in (
+                ("A", "ported"), ("A", "partial"), ("A", "partial"), ("B", "ported"), ("B", "ported"),
+                ("C", "ported"), ("D", "partial"), ("D", "missing"), ("E", "missing"),
+            )
+        ))
+        entry = self.write()["cave-etcd"]
+        said = [entry[f"behavioral_{key}"] for key in ("total", "ported", "partial", "missing", "parity")]
+        self.assertEqual(said, [5, 2, 2, 1, 0.4])
+
     def test_the_table_has_the_figures_of_the_index(self):
         table = self.root / TABLE
         crates = self.write()
@@ -101,6 +121,25 @@ class Check(unittest.TestCase):
             result = self.check()
             self.assertEqual(result.returncode, 1)
             self.assertIn("cave-etcd", result.stderr)
+
+
+class Named(unittest.TestCase):
+    FUNCTION = re.compile(r"((?:^[ \t]*(?:#\[|//)[^\n]*\n)*)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)", re.M)
+
+    def test_a_test_of_ours_that_a_manifest_names_is_there_and_runs(self):
+        for path in sorted(REPO.glob("crates/*/*/parity.manifest.toml")):
+            manifest = tomllib.loads(path.read_text())
+            entries = manifest.get("tests", []) + manifest.get("upstream_test", [])
+            if not entries:
+                continue
+            runs = set()
+            for file in path.parent.rglob("*.rs"):
+                for before, name in self.FUNCTION.findall(file.read_text()):
+                    if re.search(r"#\[[^\n]*\btest\b", before) and "#[ignore" not in before:
+                        runs.add(name)
+            ours = {str(e.get("cave_test_name") or e.get("local_test")) for e in entries if e.get("status") != "missing"}
+            with self.subTest(crate=path.parent.name):
+                self.assertEqual(sorted(name for name in ours if name.split("::")[-1] not in runs), [])
 
 
 class Counts(unittest.TestCase):

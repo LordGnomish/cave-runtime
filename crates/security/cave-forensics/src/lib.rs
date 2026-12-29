@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-// Ported in part from cilium/tetragon, Apache-2.0: Copyright the authors of cilium/tetragon
+// Ported in part from cilium/tetragon, Apache-2.0: Copyright Authors of Tetragon
 //! Runtime forensics — Tetragon v1.7.0 deep-port.
 //!
 //! Upstream: cilium/tetragon `v1.7.0` (`1de2ed8ebea18e56257dc59597aa13bf8f0e471e`).

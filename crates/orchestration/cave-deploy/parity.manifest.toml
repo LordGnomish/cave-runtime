@@ -513,50 +513,6 @@ file          = "src/notifications.rs"
 
 # ─── Test mappings ───────────────────────────────────────────────────────────
 
-[[tests]]
-upstream_test = "TestBuildResourceURLClusterScoped"
-local_test    = "test_build_resource_url_cluster_scoped"
-
-[[tests]]
-upstream_test = "TestBuildResourceURLNamespaced"
-local_test    = "test_build_resource_url_namespaced"
-
-[[tests]]
-upstream_test = "TestEngineNoSubscriptionsIsNoop"
-local_test    = "test_engine_no_subscriptions_is_noop"
-
-[[tests]]
-upstream_test = "TestInMemoryCRUDCreateGetDelete"
-local_test    = "test_in_memory_crud_create_get_delete"
-
-[[tests]]
-upstream_test = "TestInMemoryDeleteNotFound"
-local_test    = "test_in_memory_delete_not_found"
-
-[[tests]]
-upstream_test = "TestInMemoryDuplicateCreateFails"
-local_test    = "test_in_memory_duplicate_create_fails"
-
-[[tests]]
-upstream_test = "TestInMemoryRollbackViaHistory"
-local_test    = "test_in_memory_rollback_via_history"
-
-[[tests]]
-upstream_test = "TestInMemoryUpdateStatus"
-local_test    = "test_in_memory_update_status"
-
-[[tests]]
-upstream_test = "TestKindToPluralKnown"
-local_test    = "test_kind_to_plural_known"
-
-[[tests]]
-upstream_test = "TestKindToPluralUnknownAppendsS"
-local_test    = "test_kind_to_plural_unknown_appends_s"
-
-[[tests]]
-upstream_test = "TestSlackPayloadStructure"
-local_test    = "test_slack_payload_structure"
-
 # ─── Surface mappings ────────────────────────────────────────────────────────
 
 [[surfaces]]

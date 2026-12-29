@@ -243,114 +243,6 @@ file          = "src/auth_routes.rs"
 
 # ── Test mappings ────────────────────────────────────────────────────────────
 
-[[tests]]
-upstream_test = "OidcSocialMappingTest::testPlatformAdmin"
-local_test    = "test_okta_platform_admin_role"
-
-[[tests]]
-upstream_test = "OidcSocialMappingTest::testTenantAdmin"
-local_test    = "test_okta_tenant_admin_role"
-
-[[tests]]
-upstream_test = "OidcSocialMappingTest::testTenantDev"
-local_test    = "test_okta_tenant_developer_role"
-
-[[tests]]
-upstream_test = "RoleMapperResourceTest::testKeycloakMapping"
-local_test    = "test_keycloak_role_mapping"
-
-[[tests]]
-upstream_test = "UserResourceTest::testValidUuid"
-local_test    = "test_valid_uuid_cave_uid"
-
-[[tests]]
-upstream_test = "UserResourceTest::testInvalidUuid"
-local_test    = "test_invalid_uuid_cave_uid"
-
-[[tests]]
-upstream_test = "RoleMapperResourceTest::testEmptyGroups"
-local_test    = "test_empty_groups_no_roles"
-
-[[tests]]
-upstream_test = "TokenManagerTest::testIdTokenExpiry"
-local_test    = "id_token_expiry_check"
-
-[[tests]]
-upstream_test = "TokenManagerTest::testIdTokenNotExpired"
-local_test    = "id_token_not_expired"
-
-[[tests]]
-upstream_test = "TokenIntrospectionTest::testTypeHintSerde"
-local_test    = "token_type_hint_serialization"
-
-[[tests]]
-upstream_test = "PkceTest::testRoundtrip"
-local_test    = "pkce_verifier_challenge_roundtrip"
-
-[[tests]]
-upstream_test = "PkceTest::testDeterministic"
-local_test    = "pkce_challenge_is_deterministic"
-
-[[tests]]
-upstream_test = "PkceTest::testWrongVerifier"
-local_test    = "pkce_wrong_verifier_fails"
-
-[[tests]]
-upstream_test = "PkceTest::testRFC7636Vector"
-local_test    = "pkce_rfc7636_test_vector"
-
-[[tests]]
-upstream_test = "AuthorizationRequestTest::testRequiredFields"
-local_test    = "authorization_request_has_required_fields"
-
-[[tests]]
-upstream_test = "AuthorizationRequestTest::testQueryString"
-local_test    = "authorization_request_query_string"
-
-[[tests]]
-upstream_test = "PqcKeyManagerTest::testKeypair"
-local_test    = "test_pqc_keypair_generation"
-
-[[tests]]
-upstream_test = "PqcKeyManagerTest::testSignVerify"
-local_test    = "test_pqc_sign_and_verify"
-
-[[tests]]
-upstream_test = "PqcKeyManagerTest::testWrongMessage"
-local_test    = "test_pqc_wrong_message_fails"
-
-[[tests]]
-upstream_test = "PqcKeyManagerTest::testJwks"
-local_test    = "test_pqc_jwks_includes_pqc_key"
-
-[[tests]]
-upstream_test = "PqcKeyManagerTest::testRotation"
-local_test    = "test_pqc_key_rotation"
-
-[[tests]]
-upstream_test = "JwtAuthenticatorTest::testValidToken"
-local_test    = "valid_token_decodes"
-
-[[tests]]
-upstream_test = "JwtAuthenticatorTest::testExpired"
-local_test    = "expired_token_rejected"
-
-[[tests]]
-upstream_test = "JwtAuthenticatorTest::testWrongSecret"
-local_test    = "wrong_secret_rejected"
-
-[[tests]]
-upstream_test = "AuthFilterTest::testBypassExact"
-local_test    = "bypass_exact_match"
-
-[[tests]]
-upstream_test = "AuthFilterTest::testBypassPrefix"
-local_test    = "bypass_prefix_match"
-
-[[tests]]
-upstream_test = "AuthFilterTest::testRoleCheck"
-local_test    = "role_check"
-
 # ── Surface mappings ─────────────────────────────────────────────────────────
 
 [[surfaces]]
@@ -416,7 +308,6 @@ loc          = 174
 priority     = "P1"
 notes        = "Realm / client / user management"
 last_audit   = "2026-05-11"
-
 
 # ═════════════════════════════════════════════════════════════════════════════
 # Package-level inventory (added 2026-05-12)
@@ -733,60 +624,6 @@ note        = "Parse-only surface today (crates/cave-cli/src/auth/webauthn.rs); 
 
 # ── Upstream test ports (webauthn4j test suite + W3C L2 vectors) ────────────
 
-[[upstream_test]]
-upstream = "webauthn4j:webauthn4j-core/src/test/java/com/webauthn4j/converter/CollectedClientDataConverterTest.java"
-local    = "src/webauthn/tests/upstream_port.rs::w3c_appendix_c3_client_data_parses"
-status   = "ported"
-note     = "W3C Appendix C.3 — clientDataJSON canonical form parses."
-
-[[upstream_test]]
-upstream = "webauthn4j:webauthn4j-test/src/test/java/com/webauthn4j/test/E2EIntegrationTest.java::testEd25519Registration"
-local    = "src/webauthn/tests/upstream_port.rs::ceremony_1_eddsa_register_then_authenticate"
-status   = "ported"
-note     = "EdDSA register-then-authenticate end-to-end roundtrip."
-
-[[upstream_test]]
-upstream = "webauthn4j:webauthn4j-test/src/test/java/com/webauthn4j/test/E2EIntegrationTest.java::testES256Registration"
-local    = "src/webauthn/tests/upstream_port.rs::ceremony_2_es256_register_then_authenticate"
-status   = "ported"
-note     = "ES256 register-then-authenticate end-to-end roundtrip."
-
-[[upstream_test]]
-upstream = "webauthn4j:webauthn4j-core/src/test/java/com/webauthn4j/verifier/AuthenticatorDataVerifierTest.java::testSignCountRegression"
-local    = "src/webauthn/tests/upstream_port.rs::ceremony_3_replay_rejected_by_sign_count"
-status   = "ported"
-note     = "Sign-count monotonicity replay rejection."
-
-[[upstream_test]]
-upstream = "keycloak:services/src/test/java/org/keycloak/test/auth/WebAuthnPasswordlessTest.java"
-local    = "src/webauthn/tests/upstream_port.rs::ceremony_4_passkey_discoverable"
-status   = "ported"
-note     = "Passkey discoverable-credential flow with user_handle."
-
-[[upstream_test]]
-upstream = "webauthn4j:webauthn4j-core/src/test/java/com/webauthn4j/verifier/attestation/statement/packed/PackedAttestationStatementVerifierTest.java::testSelfAttestation"
-local    = "src/webauthn/tests/upstream_port.rs::ceremony_5_packed_self_attestation_register"
-status   = "ported"
-note     = "Packed self-attestation (no x5c) register ceremony."
-
-[[upstream_test]]
-upstream = "webauthn4j:webauthn4j-core/src/test/java/com/webauthn4j/converter/AttestationObjectConverterTest.java::testNoneAttestationRoundTrip"
-local    = "src/webauthn/tests/upstream_port.rs::spec_vector_none_attestation_roundtrip"
-status   = "ported"
-note     = "None-attestation CBOR roundtrip."
-
-[[upstream_test]]
-upstream = "webauthn4j:webauthn4j-core/src/test/java/com/webauthn4j/verifier/attestation/statement/tpm/TPMAttestationStatementVerifierTest.java::testCertInfoMagic"
-local    = "src/webauthn/attestation/tpm.rs::tests::cert_info_magic_accepts_valid_header"
-status   = "ported"
-note     = "TPMS_ATTEST magic + type byte check."
-
-[[upstream_test]]
-upstream = "webauthn4j:webauthn4j-core/src/test/java/com/webauthn4j/verifier/attestation/statement/AppleAnonymousAttestationStatementVerifierTest.java"
-local    = ""
-status   = "missing"
-note     = "Apple anonymous attestation — deferred (MVP). Add when iOS Safari hardware-attested passkeys become common in cave-portal traffic."
-
 # ─── A1 mission additions (Keycloak v22.0.0 SAML broker port, 2026-05-15) ──
 # Appended-only — every existing entry above is untouched.
 
@@ -847,108 +684,6 @@ kind          = "cli"
 upstream_path = "kcadm.sh verify saml-response"
 local_path    = "cavectl auth saml verify-response"
 
-[[tests]]
-upstream_test = "NameIDTest::testEmailFormat"
-local_test    = "upstream_name_id_test_test_email_format"
-
-[[tests]]
-upstream_test = "NameIDTest::testPersistentFormat"
-local_test    = "upstream_name_id_test_test_persistent_format"
-
-[[tests]]
-upstream_test = "NameIDTest::testQualifierScoping"
-local_test    = "upstream_name_id_test_test_qualifier_scoping"
-
-[[tests]]
-upstream_test = "NameIDPolicyTest::testAllowCreateDefault"
-local_test    = "upstream_name_id_policy_test_test_allow_create_default"
-
-[[tests]]
-upstream_test = "NameIDPolicyTest::testDenyCreate"
-local_test    = "upstream_name_id_policy_test_test_deny_create"
-
-[[tests]]
-upstream_test = "ConditionsTest::testNotBeforeStrict"
-local_test    = "upstream_conditions_test_test_not_before_strict"
-
-[[tests]]
-upstream_test = "ConditionsTest::testNotOnOrAfterIsOpen"
-local_test    = "upstream_conditions_test_test_not_on_or_after_open"
-
-[[tests]]
-upstream_test = "ConditionsTest::testAudienceRestrictionMatch"
-local_test    = "upstream_conditions_test_test_audience_restriction_match"
-
-[[tests]]
-upstream_test = "ConditionsTest::testAudienceRestrictionReject"
-local_test    = "upstream_conditions_test_test_audience_restriction_reject"
-
-[[tests]]
-upstream_test = "AuthnContextTest::testPPTUrn"
-local_test    = "upstream_authn_context_test_test_ppt_urn"
-
-[[tests]]
-upstream_test = "AuthnContextTest::testKerberosUrn"
-local_test    = "upstream_authn_context_test_test_kerberos_urn"
-
-[[tests]]
-upstream_test = "AuthnContextTest::testStepUpStrength"
-local_test    = "upstream_authn_context_test_test_step_up_strength"
-
-[[tests]]
-upstream_test = "SubjectConfirmationTest::testBearerMethod"
-local_test    = "upstream_subject_confirmation_test_test_bearer_method"
-
-[[tests]]
-upstream_test = "SubjectConfirmationTest::testHolderOfKeyMethod"
-local_test    = "upstream_subject_confirmation_test_test_holder_of_key_method"
-
-[[tests]]
-upstream_test = "SAMLBindingsTest::testRedirectSigningPayloadOrder"
-local_test    = "upstream_saml_bindings_test_test_redirect_binding_signing_payload_param_order"
-
-[[tests]]
-upstream_test = "SAMLBindingsTest::testPostFormHasAutoSubmit"
-local_test    = "upstream_saml_bindings_test_test_post_form_has_auto_submit"
-
-[[tests]]
-upstream_test = "ArtifactBindingTest::testType0004WireFormat"
-local_test    = "upstream_artifact_binding_test_test_type_0004_wire_format"
-
-[[tests]]
-upstream_test = "ArtifactBindingTest::testShortInputRejects"
-local_test    = "upstream_artifact_binding_test_test_short_input_rejects"
-
-[[tests]]
-upstream_test = "SAMLBindingsTest::testHttpRedirectRoundtrip"
-local_test    = "scenario_http_redirect_roundtrip"
-
-[[tests]]
-upstream_test = "SAMLBindingsTest::testHttpPostRoundtrip"
-local_test    = "scenario_http_post_roundtrip"
-
-[[tests]]
-upstream_test = "SAMLBindingsTest::testArtifactReceiver"
-local_test    = "scenario_http_artifact_format"
-
-[[tests]]
-upstream_test = "AssertionTest::testConditionsAudienceMatch"
-local_test    = "scenario_assertion_audience_restriction_validates"
-
-[[tests]]
-upstream_test = "AssertionTest::testAuthnContextClass"
-local_test    = "scenario_authn_context_class_urn_roundtrip"
-
-[[tests]]
-upstream_test = "SAMLEndpointTest::testNameIDPolicy"
-local_test    = "scenario_name_id_policy_wire_shape"
-
-[[tests]]
-upstream_test = "NameIDTest::testMatchesByQualifier"
-local_test    = "scenario_name_id_matching_honors_qualifiers"
-
-
-
 # ── Phase 3 close-out (2026-05-17) — new module mappings ───────────────────────
 
 [[files]]
@@ -1007,4 +742,3 @@ local    = "src/email_listener/templates.rs"
 # - saml/ — K3 added signing_ecdsa.rs (XMLDSig ECDSA-SHA256/384/512)
 # - kerberos/ — K4 added gssapi_real.rs (libgssapi-backed AcceptSecContext)
 # - admin_idp/, admin_flows/ — K1 added router() + cave-runtime mount
-

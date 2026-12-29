@@ -47,8 +47,8 @@ pub mod traffic;
 pub mod traffic_policy;
 pub mod vm_mesh;
 
-/// Ambient-mode parity (ztunnel L4 mTLS, waypoint L7, AuthZ, VS/DR,
-/// SPIFFE SVID, telemetry). Pinned to istio/istio v1.30.0.
+// Ambient-mode parity (ztunnel L4 mTLS, waypoint L7, AuthZ, VS/DR,
+// SPIFFE SVID, telemetry). Pinned to istio/istio v1.30.0.
 pub mod ambient;
 
 // Public re-exports most frequently needed by callers.

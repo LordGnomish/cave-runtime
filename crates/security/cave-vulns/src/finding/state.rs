@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from DefectDojo/django-DefectDojo, BSD-3-Clause: Copyright (c) 2015, DefectDojo Maintainers, All rights reserved
 //! Finding lifecycle state machine — DefectDojo-parity boolean flags
 //! (active / verified / false_p / duplicate / risk_accepted /
 //!  out_of_scope / is_mitigated / under_review).

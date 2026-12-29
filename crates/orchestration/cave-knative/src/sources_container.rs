@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from knative/eventing, Apache-2.0: Copyright The Knative Authors
 //! ContainerSource — run a container that pushes CloudEvents to a sink.
 //!
 //! upstream: knative/eventing — pkg/apis/sources/v1/container_types.go
@@ -71,7 +72,7 @@ impl ContainerSource {
         pod
     }
 
-    /// Name used for the spawned Deployment (matches upstream's "<name>"
+    /// Name used for the spawned Deployment (matches upstream's `<name>`
     /// scheme for ContainerSource owner refs).
     pub fn deployment_name(&self) -> String {
         format!("{}-containersource", self.metadata.name)

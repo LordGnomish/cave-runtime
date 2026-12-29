@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! CAVE DocDB — MongoDB 6.0-compatible document database.
 //!
-//! Compatible with: MongoDB Community Edition (SSPL-1.1).
+//! Compatible with: MongoDB Community Edition (SSPL-1.0).
 //! Sovereign-safe alternative pattern — wire-protocol compatibility + fully
 //! in-memory Rust engine. Backs drivers (pymongo, mongo-rust-driver, Node
 //! mongoose, Java driver) without modification on port 27017.
@@ -16,7 +16,7 @@ pub mod bson;
 /// Change streams — oplog tail cursor.
 pub mod change_streams;
 
-/// Codec implementations for BSON types.
+// Codec implementations for BSON types.
 pub mod codec;
 
 /// GridFS — chunked file storage.
@@ -46,7 +46,7 @@ pub mod query;
 /// MongoDB → PostgreSQL SQL translation (hybrid backend).
 pub mod sql;
 
-/// Pluggable storage backends (in-memory + SQL).
+// Pluggable storage backends (in-memory + SQL).
 pub mod backend;
 
 /// Replication oplog and applier.

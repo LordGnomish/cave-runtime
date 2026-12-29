@@ -15,6 +15,7 @@ license.workspace = true
 
 [dependencies]
 cave-core = { path = "../../core/cave-core" }
+cave-rights = { path = "../../core/cave-rights" }
 axum = { workspace = true }
 jsonwebtoken = { workspace = true }
 reqwest = { workspace = true }

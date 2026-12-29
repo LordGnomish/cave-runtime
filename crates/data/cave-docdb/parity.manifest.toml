@@ -3,7 +3,9 @@
 #   FerretDB/FerretDB  https://github.com/FerretDB/FerretDB  pinned v2.0.0  (Apache-2.0)
 # Wire protocol and semantics: the public manual of MongoDB, its driver
 # specifications and the BSON specification. The source of its server
-# (SSPL-1.0) is not opened, and the entries below name chapters.
+# (SSPL-1.0) is not to be opened for this crate, and the entries below name
+# chapters. Until December 2026 they named files of that source; whether
+# anybody had read those is not written down anywhere.
 #
 # Cave-docdb is a Rust port of FerretDB's MongoDB-compatible surface. SSPL
 # code from mongodb/mongo is **never** linked, vendored, or copied — the
@@ -15,7 +17,7 @@
 # endSessions).
 
 [upstream]
-method = "reimplemented"
+method = "ported"
 org         = "FerretDB"
 repo        = "FerretDB"
 version     = "v2.0.0"
@@ -27,7 +29,7 @@ url         = "https://github.com/FerretDB/FerretDB"
 # secondary wire-spec reference — *not* linked, *not* a license dep
 spec_upstream      = "mongodb/mongo"
 spec_source_sha    = "r7.0.0"
-spec_license_note  = "The public manual of this version; the source (SSPL-1.0) is not opened"
+spec_license_note  = "The public manual of this version, not the source (SSPL-1.0); see the head of this file"
 
 [parity]
 # Package-level inventory against FerretDB v2.0.0 + MongoDB r7.0.0 wire spec.
@@ -91,7 +93,7 @@ upstream = "MongoDB manual: Aggregation Stages, $lookup + $facet + $bucket"
 local    = "src/aggregation_deep.rs"
 
 [[files]]
-upstream = "MongoDB driver specifications: GridFS + FerretDB internal/handlers/pg/gridfs/*"
+upstream = "MongoDB driver specifications: GridFS"
 local    = "src/gridfs.rs"
 
 [[files]]

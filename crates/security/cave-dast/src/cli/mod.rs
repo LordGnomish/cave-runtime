@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
-// Ported in part from Grunny/zap-cli, MIT: Copyright the authors of Grunny/zap-cli
+// Ported in part from Grunny/zap-cli, MIT: Copyright (c) 2015-2018 Daniel Grunwell
 // Source: Grunny/zap-cli@v0.10.0  (MIT community CLI for ZAP)
 //
 //! `zap-cli` compatibility surface. Parses the subcommand syntax of the

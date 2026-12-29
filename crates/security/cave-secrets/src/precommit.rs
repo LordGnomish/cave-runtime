@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from trufflesecurity/trufflehog, AGPL-3.0: Copyright the authors of trufflesecurity/trufflehog
 //! Pre-commit / GH-Action hook surface.
 //!
 //! Ports the `cmd/trufflehog/main.go --pre-commit` and `--gh-action` paths:

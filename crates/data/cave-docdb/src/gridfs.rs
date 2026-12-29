@@ -2,9 +2,9 @@
 // Copyright 2026 Cave Runtime contributors
 //! GridFS — file storage spec parity.
 //!
-//! Parity with the GridFS specification of the MongoDB drivers
-//! and the FerretDB GridFS handler. Stores files as `(fs.files,
-//! fs.chunks)` collection pair: metadata lives in `fs.files`, payload
+//! Parity with the GridFS specification of the MongoDB drivers.
+//! Stores files as a `(fs.files, fs.chunks)` collection pair: metadata
+//! lives in `fs.files`, payload
 //! is split into fixed-size chunks in `fs.chunks` keyed by
 //! `(files_id, n)`.
 

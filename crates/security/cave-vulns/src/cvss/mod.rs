@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from DefectDojo/django-DefectDojo, BSD-3-Clause: Copyright (c) 2015, DefectDojo Maintainers, All rights reserved
 //! CVSS v3.x and v4.0 vector parsing + base-score calculation.
 //!
 //! Source: DefectDojo/django-DefectDojo@6eab8738 dojo/utils.py::parse_cvss_data

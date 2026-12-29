@@ -3,7 +3,7 @@
 // Ported in part from NousResearch/hermes-agent, MIT: Copyright (c) 2025 Nous Research
 //! Provider-specific system-prompt assembly.
 //!
-//! Hermes Agent's [`agent/prompt_builder.py`] ships one canonical system
+//! Hermes Agent's `agent/prompt_builder.py` ships one canonical system
 //! prompt with per-provider mangling: Anthropic wants XML-tagged tool
 //! descriptions and recalled-memory blocks, OpenAI wants
 //! JSON-schema-shaped tool descriptions and plain-text memory recall,
