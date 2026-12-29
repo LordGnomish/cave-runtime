@@ -172,6 +172,8 @@ async fn a_file_that_is_not_as_it_was_written_lets_nobody_in() {
     }
     fs::write(&file, &good).expect("written");
     assert!(is_good(&store, &token).await);
+    // That it was used is written into a new file, a moment later.
+    assert!(last_use(&store).await.is_some());
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("changed");
     assert!(!is_good(&store, &token).await);
     assert!(TokenStore::in_folder(folder.path()).is_err());

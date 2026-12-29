@@ -79,6 +79,8 @@ pub struct RealServer {
     token: String,
 }
 
+/// A port that nobody has at this moment. Somebody else can take it before the
+/// program does that it is for.
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -88,7 +90,21 @@ fn free_port() -> u16 {
 }
 
 impl RealServer {
+    /// Starts them, with other ports if somebody has taken one meanwhile.
     pub async fn start(bin: PathBuf) -> Self {
+        for _ in 0..4 {
+            match Self::with_new_ports(bin.clone()).await {
+                Ok(me) => return me,
+                Err(why) if why.contains("address already in use") => {
+                    println!("once more, with other ports:\n{why}");
+                }
+                Err(why) => panic!("{why}"),
+            }
+        }
+        panic!("a port was taken each time");
+    }
+
+    async fn with_new_ports(bin: PathBuf) -> Result<Self, String> {
         let dir = tempfile::tempdir().unwrap();
         let at = |n: &str| dir.path().join(n).display().to_string();
         let (port, client, peer) = (free_port(), free_port(), free_port());
@@ -198,18 +214,23 @@ impl RealServer {
                 Ok(None) => "no namespace yet".to_string(),
                 Err(e) => format!("{e:?}"),
             };
-            let ended = me
-                .children
-                .iter_mut()
-                .any(|c| c.try_wait().unwrap().is_some());
-            if ended || tokio::time::Instant::now() > end {
-                let log = me.log("kube-apiserver");
-                let tail: Vec<&str> = log.lines().rev().take(12).collect();
-                panic!("the apiserver does not answer: {why}\n{}", tail.join("\n"));
+            let mut one_has_ended = false;
+            for child in &mut me.children {
+                one_has_ended |= child.try_wait().unwrap().is_some();
+            }
+            if one_has_ended || tokio::time::Instant::now() > end {
+                let mut said = format!("the apiserver does not answer: {why}");
+                for name in ["etcd", "kube-apiserver"] {
+                    let log = me.log(name);
+                    let mut last: Vec<&str> = log.lines().rev().take(12).collect();
+                    last.reverse();
+                    said += &format!("\n{name} said last:\n{}", last.join("\n"));
+                }
+                return Err(said);
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        me
+        Ok(me)
     }
 
     pub fn path(&self, name: &str) -> String {
