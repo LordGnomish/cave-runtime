@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from DefectDojo/django-DefectDojo, BSD-3-Clause: Copyright (c) 2015, DefectDojo Maintainers, All rights reserved
 //! Scan-parser registry. Each parser converts a scanner's native
 //! output to a `Vec<Finding>` ready for dedup + persistence.
 //!

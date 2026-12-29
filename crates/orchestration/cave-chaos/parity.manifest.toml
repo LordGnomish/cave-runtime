@@ -5,6 +5,7 @@
 # ADR-justified 5 sibling/out-of-scope cuts.
 
 [upstream]
+method = "reimplemented"
 org        = "chaos-mesh"
 repo       = "chaos-mesh"
 version    = "v2.7.0"

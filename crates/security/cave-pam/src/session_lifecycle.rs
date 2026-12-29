@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from gravitational/teleport, AGPL-3.0: Copyright Gravitational, Inc.
 //! Interactive-session lifecycle state machine.
 //!
 //! Faithful line-port of Teleport's session state machine

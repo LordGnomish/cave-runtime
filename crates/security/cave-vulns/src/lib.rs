@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from DefectDojo/django-DefectDojo, BSD-3-Clause: Copyright (c) 2015, DefectDojo Maintainers, All rights reserved
 //! Vulnerability aggregation hub — compatible with DefectDojo
 //! Vulnerability aggregation hub — DefectDojo-parity finding pipeline.
 //!

@@ -38,7 +38,7 @@ pub fn skeleton_table(rows: usize, columns: usize) -> String {
 /// failing URL.
 pub fn error_panel(error_message: &str, failing_url: &str) -> String {
     let report_url = format!(
-        "https://github.com/anthropic/cave-runtime/issues/new?title={}&body={}",
+        "https://github.com/LordGnomish/cave-runtime/issues/new?title={}&body={}",
         urlencode("Bug: portal error"),
         urlencode(&format!(
             "URL: {failing_url}\n\nError: {error_message}\n\nWhat were you trying to do?",

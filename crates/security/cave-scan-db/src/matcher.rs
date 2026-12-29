@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from aquasecurity/trivy, Apache-2.0: Copyright 2019-2020 Aqua Security Software Ltd.
 // Source: aquasecurity/trivy@8a3177a pkg/detector/library/driver.go
 //! CVE-to-installed-package matching.
 //!

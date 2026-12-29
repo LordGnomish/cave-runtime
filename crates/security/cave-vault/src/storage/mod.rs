@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from openbao/openbao, MPL-2.0: Copyright (c) HashiCorp, Inc.; Copyright (c) OpenBao a Series of LF Projects, LLC
 //! Persistent storage backends — the "physical.Backend" surface
 //! every Vault deployment chooses one of.
 //!

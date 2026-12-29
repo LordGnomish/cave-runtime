@@ -9,6 +9,7 @@
 # Stubbed 2026-05-02.
 
 [upstream]
+method = "reimplemented"
 org     = "smallstep"
 repo    = "certificates"
 version = "v0.30.2"

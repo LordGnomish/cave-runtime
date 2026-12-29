@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from trufflesecurity/trufflehog, AGPL-3.0: Copyright the authors of trufflesecurity/trufflehog
 //! Finding/output sanitizer.
 //!
 //! Faithful line-port of TruffleHog `pkg/sanitizer/utf8.go`:

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from webauthn4j/webauthn4j, Apache-2.0: Copyright 2002-2019 the original author or authors
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: webauthn4j@v0.24.0 + keycloak@v22.0.0 services/.../webauthn + W3C WebAuthn L2
 //
 // Assertion (login) ceremony — webauthn4j `WebAuthnAuthenticationManager`.

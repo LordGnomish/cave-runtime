@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from aquasecurity/trivy, Apache-2.0: Copyright 2019-2020 Aqua Security Software Ltd.
 //! Strict-TDD cycle (2026-05-30): VEX (Vulnerability Exploitability eXchange)
 //! statement filtering — faithful line-port of trivy/pkg/vex/vex.go (OpenVEX +
 //! CycloneDX `Filter`) plus openvex/go-vex matching/sort algorithms

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from zaproxy/zap-extensions, Apache-2.0: Copyright The ZAP Development Team
 // Source: zaproxy/zap-extensions@addOns/pscanrules/.../CsrfCountermeasuresScanRule.java
 //
 //! CSRF-token absence passive rule. Flags HTML forms whose `method` is

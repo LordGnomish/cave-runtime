@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from backstage/backstage, Apache-2.0: Copyright 2020 The Backstage Authors
 //! LocalPublisher — port of LocalPublisher from backstage-plugin-techdocs-node.
 //!
 //! Upstream: techdocs-node/src/publishing/local.ts — LocalPublisher class

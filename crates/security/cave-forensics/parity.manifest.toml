@@ -15,6 +15,7 @@
 # cataloguing, and severity triage.
 
 [upstream]
+method = "ported"
 org           = "cilium"
 repo          = "tetragon"
 version       = "v1.7.0"

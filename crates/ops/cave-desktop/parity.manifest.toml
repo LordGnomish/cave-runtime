@@ -2,6 +2,7 @@
 # Upstream: zed-industries/zed (GPUI framework only — not the editor itself)
 
 [upstream]
+method = "reimplemented"
 org     = "zed-industries"
 repo    = "zed"
 version = "main"

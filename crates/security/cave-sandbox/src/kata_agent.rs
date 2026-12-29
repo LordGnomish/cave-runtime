@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from kata-containers/kata-containers, Apache-2.0: Copyright (c) Intel Corporation; Copyright (c) HyperHQ Inc.
 // NOTICE: gRPC surface adapted from kata-containers src/agent/* (Apache-2.0).
 //! kata-agent — in-VM agent gRPC service.
 //!

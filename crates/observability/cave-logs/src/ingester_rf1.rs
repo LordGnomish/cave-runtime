@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from grafana/loki, AGPL-3.0: Copyright the authors of grafana/loki
 //! Ingester RF-1 — `pkg/ingester-rf1`.
 //!
 //! Loki 3.x ships an experimental ingester variant under `pkg/ingester-rf1/`

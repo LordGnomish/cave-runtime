@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from clastix/kamaji, Apache-2.0: Copyright Clastix Labs
 //! Per-tenant control-plane component lifecycle — the kube-apiserver,
 //! kube-controller-manager, and kube-scheduler containers Kamaji renders into
 //! each tenant's management-cluster Deployment.

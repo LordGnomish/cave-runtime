@@ -1,7 +1,7 @@
 # Cave Runtime — Quickstart
 
 This page is the **10-line recipe**. For deeper material see the
-runbooks under [`docs/runbook/`](runbook/) and the architecture
+runbooks under [`docs/runbook/`](runbook/README.md) and the architecture
 overview in [`ARCHITECTURE.md`](../ARCHITECTURE.md).
 
 ---
@@ -130,6 +130,12 @@ administrator as well: `cavectl user passwd admin`.
 
 People and sessions belong to one data folder. Each server of a cluster has its
 own.
+
+### A new version
+
+Stop the server and make a copy of the data folder before the first start of a
+new version. The runbook says why, and what the first start does:
+[Before an update, and after it](runbook/04-kubernetes-infrastructure.md#before-an-update-and-after-it).
 
 ### Without building it
 
@@ -332,10 +338,17 @@ cave cluster status         # should show 3 voters, 1 leader, 2 followers
 cave kernel raft snapshot   # cross-module consistent snapshot
 ```
 
-Three-replica minimum is enforced for every critical component
-(per Charter §7: HA). The single-node mode is for development only.
+**One node is the default, and nothing enforces three.** One node has the only
+copy of what etcd and the Kubernetes API keep, and two take no change any more
+when one of them is away. Both are for trying out, and `cave-runtime cluster
+init` says so. Three nodes go on without one of them; five without two.
 
 ## 6. Sovereign production deployment (outline)
+
+> **Not there yet.** This is the plan of a deployment and not a recipe: there
+> is no `--profile`, `cave-runtime` starts no mesh, and one that takes over a
+> lost node by itself does not exist. [What runs
+> today](../README.md#what-runs-today) has the parts that are started.
 
 Cave Runtime is designed to run on **your own** sovereign infrastructure
 — bare metal, on-prem hypervisor, sovereign cloud — without depending
@@ -355,11 +368,12 @@ A production deployment typically uses:
 5. **Network:** plain TCP/IP between nodes; mesh dataplane is `cave-mesh`
    Ambient (no sidecar). Identity is SPIFFE via `cave-auth`.
 6. **TLS:** managed by `cave-certs` (ACME) and `cave-vault` (issuing CA).
-   The ports of a cluster (6443, 2379) and of the kubelet agree on keys with
-   X25519 and ML-KEM-768 together, and with a classical group if the client
-   cannot. Certificates are classical. Port 8080 has no TLS.
-7. **Backup:** `cave-backup` runs scheduled snapshots; `cavectl` has no
-   working command to restore one yet.
+   Today `cluster init` makes the certificates. The ports of a cluster (6443,
+   2379) and of the kubelet agree on keys with X25519 and ML-KEM-768 together,
+   and with a classical group if the client cannot. Certificates are classical.
+   Port 8080 has no TLS.
+7. **Backup:** scheduled snapshots by `cave-backup`. Today it makes none, and
+   says so when it is asked.
 8. **Observability:** built-in `cave-metrics` (Prometheus parity),
    `cave-logs` (Loki parity), `cave-dashboard` (Grafana parity),
    `cave-oncall` (paging). All four reachable from the portal.

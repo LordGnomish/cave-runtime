@@ -5,6 +5,7 @@
 #   engine (server/model/maintenance.js) via strict TDD: 1 skip -> mapped.
 
 [upstream]
+method = "ported"
 org        = "louislam"
 repo       = "uptime-kuma"
 version    = "v1.23.13"

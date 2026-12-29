@@ -2696,7 +2696,7 @@
       "unmapped_count": 0,
       "upstream": "manticoresoftware/manticoresearch",
       "upstream_language": "C++",
-      "upstream_license": "GPL-2.0",
+      "upstream_license": "GPL-3.0-or-later",
       "upstream_name": "Manticore Search",
       "upstream_url": "https://github.com/manticoresoftware/manticoresearch",
       "upstream_version": "25.8.2"

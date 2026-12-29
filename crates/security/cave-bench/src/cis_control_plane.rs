@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from aquasecurity/kube-bench, Apache-2.0: Copyright 2017-2019 Aqua Security Software Ltd.
 //! CIS K8s Benchmark — control-plane policy controls (3.x).
 //!
 //! Upstream: kube-bench `cfg/cis-1.10/controlplane.yaml`. Apache-2.0 line-port.

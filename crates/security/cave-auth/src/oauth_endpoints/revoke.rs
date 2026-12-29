@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: keycloak/keycloak@v22.0.0 services/.../oidc/endpoints/TokenRevocationEndpoint.java
 //
 //! RFC 7009 — OAuth 2.0 Token Revocation.

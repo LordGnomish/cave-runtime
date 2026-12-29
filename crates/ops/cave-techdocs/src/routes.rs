@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from backstage/backstage, Apache-2.0: Copyright 2020 The Backstage Authors
 //! HTTP routes — port of router.ts from @backstage/plugin-techdocs-backend.
 //!
 //! Upstream: backstage/plugins/techdocs-backend/src/service/router.ts

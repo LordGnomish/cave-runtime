@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from zaproxy/zaproxy, Apache-2.0: Copyright The ZAP Development Team
 // Source: parosproxy/paros/network/HtmlParameter.java (URI handling)
 //! Minimal URL parser sufficient for ZAP's needs (`scheme://host[:port][/path][?query][#fragment]`).
 //! We don't pull a heavy URL crate in

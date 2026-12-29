@@ -112,7 +112,7 @@ projects by licence and names the files that are not ours.
 | `cave-scan` | [aquasecurity/trivy](https://github.com/aquasecurity/trivy) | v0.70.0 | Apache-2.0 |
 | `cave-scan-db` | [aquasecurity/trivy-db](https://github.com/aquasecurity/trivy-db) | v0.0.0-20260218021500-2034dd8a | Apache-2.0 |
 | `cave-scheduler` | [kubernetes/kubernetes](https://github.com/kubernetes/kubernetes) | v1.36.0 | Apache-2.0 |
-| `cave-search` | [manticoresoftware/manticoresearch](https://github.com/manticoresoftware/manticoresearch) | 25.8.2 | GPL-2.0 |
+| `cave-search` | [manticoresoftware/manticoresearch](https://github.com/manticoresoftware/manticoresearch) | 25.8.2 | GPL-3.0-or-later |
 | `cave-secrets` | [trufflesecurity/trufflehog](https://github.com/trufflesecurity/trufflehog) | v3.63.7 | AGPL-3.0 |
 | `cave-security` | [falcosecurity/falco](https://github.com/falcosecurity/falco) | v0.36.0 | Apache-2.0 |
 | `cave-security` | [aquasecurity/trivy](https://github.com/aquasecurity/trivy) | v0.48.0 | Apache-2.0 |

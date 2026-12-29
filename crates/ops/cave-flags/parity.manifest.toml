@@ -8,6 +8,7 @@
 # environment-scoped enable/disable, metrics ingest, SDK register.
 
 [upstream]
+method = "reimplemented"
 org         = "Unleash"
 repo        = "unleash"
 version     = "v5.0.0"

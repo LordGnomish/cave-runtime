@@ -37,6 +37,7 @@
 #   * last_audit = "2026-05-19", parity_ratio_source = "manifest".
 
 [upstream]
+method = "ported"
 org        = "kubernetes"
 repo       = "kubernetes"
 version    = "v1.36.0"

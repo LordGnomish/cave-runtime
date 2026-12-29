@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from cilium/cilium, Apache-2.0: Copyright Authors of Cilium
 //! cave-cilium — a control-plane port of cilium/cilium (pinned v1.19.4).
 //!
 //! Where [`cave-net`](../cave_net) reimplements Cilium's eBPF *datapath*

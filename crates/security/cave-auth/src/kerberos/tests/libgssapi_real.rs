@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: keycloak/keycloak@v22.0.0 federation/kerberos/src/test/.../ + RFC 4178/4559/2743 fixtures
 
 //! libgssapi real-wiring tests. Three layers:

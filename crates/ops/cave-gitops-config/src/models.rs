@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from argoproj/argo-cd, Apache-2.0: Copyright 2017-2018 The Argo Authors
 //! Data models for cave-gitops-config.
 
 use chrono::{DateTime, Utc};

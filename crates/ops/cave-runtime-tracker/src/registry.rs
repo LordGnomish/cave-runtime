@@ -71,9 +71,9 @@ pub enum DriftStatus {
 impl DriftStatus {
     pub fn badge(self) -> &'static str {
         match self {
-            DriftStatus::InSync => "✅ in-sync",
-            DriftStatus::Behind => "⚠️ behind",
-            DriftStatus::Unknown => "❔ unknown",
+            DriftStatus::InSync => "in-sync",
+            DriftStatus::Behind => "behind",
+            DriftStatus::Unknown => "unknown",
         }
     }
 }

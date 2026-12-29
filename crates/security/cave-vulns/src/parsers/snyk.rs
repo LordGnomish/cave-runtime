@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from DefectDojo/django-DefectDojo, BSD-3-Clause: Copyright (c) 2015, DefectDojo Maintainers, All rights reserved
 //! Snyk CLI JSON parser (`snyk test --json`).
 //!
 //! Source: DefectDojo/django-DefectDojo@6eab8738 dojo/tools/snyk/parser.py
