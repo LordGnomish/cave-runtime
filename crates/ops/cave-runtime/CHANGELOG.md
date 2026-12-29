@@ -7,6 +7,13 @@ the runtime hits `v1.0`.
 
 ## [Unreleased]
 
+- With a role for the whole platform and one in a tenant the one counts that lets
+  somebody in: what they send to the logs and traces by their role in a tenant is
+  in that tenant, with `X-Scope-OrgID` and without it. Whoever has `viewer` and
+  `tenant_developer` names the tenant there to read it: without the header they
+  read what is of no tenant.
+- Which line of the table of the front door is about a request is decided in the
+  crate `cave-rights`.
 - The ports of a cluster, 6443 and 2379, agree on keys with X25519 and ML-KEM-768
   together (`X25519MLKEM768`). A client that cannot gets a classical group, so
   nothing has to be changed. The nodes talk to each other the same way. What the

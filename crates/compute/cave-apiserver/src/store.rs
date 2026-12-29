@@ -91,7 +91,8 @@ const REACH_OF_A_LOG: u64 = 1 << 40;
 /// K8s-compatible resource store with watch support.
 pub struct ResourceStore {
     /// Whoever waits for it has it after a moment, however often somebody else
-    /// takes it. That of the standard library does not promise that.
+    /// takes it. That of the standard library does not promise that, and
+    /// parking_lot does it by itself only up to 0.12: 0.13 wants `unlock_fair`.
     state: RwLock<State>,
     watch_bus: EventBus<WatchEvent>,
     /// The version of the last change, for whoever writes a log.

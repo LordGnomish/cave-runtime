@@ -9,6 +9,11 @@ the runtime hits `v1.0`.
 
 - The lock of the store is fair: whoever waits has it after a moment, also while
   somebody else writes one object after the other.
+- What the rules of roles give is decided in the crate `cave-rights`, whose
+  names `rbac` passes on. `PolicyRule` and `Subject` are plain types now, which
+  are not read from JSON; the ones of the objects are in `resources`.
+- A rule with a path is handed on by what it gives. Several stars at the end of
+  a path are the same as one, as in Kubernetes.
 - A watch hears of a change when it is kept (`ResourceStore::has_a_log`,
   `is_kept_up_to`). Without a log that is at once. Whoever writes a log takes the
   changes from `all_changes_since`. `latest` is `kept` now.

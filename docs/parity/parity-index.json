@@ -2409,6 +2409,20 @@
       "upstream_url": "https://github.com/distribution/distribution",
       "upstream_version": "v3.1.1"
     },
+    "cave-rights": {
+      "cave_src_loc": null,
+      "crate_dir": "crates/core/cave-rights",
+      "last_commit": "33223ac9fe5eded8e2257e976d464011c1b99736",
+      "last_commit_at": "2026-12-28T19:41:12+00:00",
+      "manifest_filled": null,
+      "note": "added by disk-overlay; not in audit doc",
+      "parity_ratio": null,
+      "parity_ratio_source": "none",
+      "stubs": null,
+      "tier": "C",
+      "upstream": null,
+      "upstream_version": null
+    },
     "cave-rollouts": {
       "adr_justification": "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001",
       "adr_justified_ratio": 0.9677,
@@ -3194,7 +3208,7 @@
   "disk_overlay_at": "2026-05-27",
   "disk_overlay_stats": {
     "flipped": 100,
-    "injected": 17,
+    "injected": 18,
     "new_filled": 100,
     "phantoms": 0,
     "ratio_overrides": 92
