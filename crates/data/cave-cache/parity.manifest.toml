@@ -9,8 +9,7 @@
 # Full Valkey/Redis-equivalent cache server: RESP2/RESP3 wire protocol,
 # all data types (strings, lists, hashes, sets, sorted-sets, streams,
 # hyperloglog, bitmap, geo), pub/sub, ACL, scripting, transactions, expiry,
-# persistence, cluster slots, plus a side REST surface (src/routes.rs)
-# for cave-runtime.
+# persistence, cluster slots.
 
 [upstream]
 method = "ported"
@@ -65,16 +64,12 @@ upstream = "src/db.c"
 local    = "src/db.rs"
 
 [[files]]
-upstream = "src/expire.c"
-local    = "src/expiry.rs"
-
-[[files]]
 upstream = "src/evict.c"
 local    = "src/eviction.rs"
 
 [[files]]
 upstream = "src/cluster.c"
-local    = "src/cluster.rs"
+local    = "src/cluster/mod.rs"
 
 [[files]]
 upstream = "src/acl.c"
@@ -92,18 +87,6 @@ upstream = "src/cluster.c#clusterHandleManualFailover"
 local    = "src/cluster/failover.rs"
 
 [[files]]
-upstream = "src/pubsub.c"
-local    = "src/pubsub.rs"
-
-[[files]]
-upstream = "src/scripting.c"
-local    = "src/script.rs"
-
-[[files]]
-upstream = "src/multi.c"
-local    = "src/transaction.rs"
-
-[[files]]
 upstream = "src/rdb.c"
 local    = "src/persistence.rs"
 
@@ -119,29 +102,6 @@ local    = "src/types.rs"
 upstream = "src/keyspace.c"
 local    = "src/keyspace.rs"
 
-[[files]]
-upstream = "src/t_string.c"
-local    = "src/strings.rs"
-
-[[files]]
-upstream = "src/t_list.c"
-local    = "src/lists.rs"
-
-[[files]]
-upstream = "src/t_hash.c"
-local    = "src/hashes.rs"
-
-[[files]]
-upstream = "src/t_set.c"
-local    = "src/sets.rs"
-
-[[files]]
-upstream = "src/t_zset.c"
-local    = "src/sorted_sets.rs"
-
-[[files]]
-upstream = "src/t_stream.c"
-local    = "src/streams.rs"
 
 # ── Per-command files (commands/ subdir) ─────────────────────────────────────
 
@@ -205,12 +165,6 @@ local    = "src/commands/pubsub.rs"
 upstream = "src/commands/info.json"
 local    = "src/commands/server_cmds.rs"
 
-# Side REST surface (cave-runtime integration)
-
-[[files]]
-upstream = "src/server.c"
-local    = "src/routes.rs"
-
 # ── Function mappings ────────────────────────────────────────────────────────
 
 [[functions]]
@@ -246,12 +200,12 @@ file          = "src/acl_log.rs"
 [[functions]]
 upstream_name = "crc16"
 local_name    = "crc16"
-file          = "src/cluster.rs"
+file          = "src/cluster/mod.rs"
 
 [[functions]]
 upstream_name = "keyHashSlot"
 local_name    = "hash_slot"
-file          = "src/cluster.rs"
+file          = "src/cluster/mod.rs"
 
 [[functions]]
 upstream_name = "stringmatchlen"
@@ -289,16 +243,6 @@ local_name    = "f64_to_bytes"
 file          = "src/types.rs"
 
 [[functions]]
-upstream_name = "streamGenerateID"
-local_name    = "generate_stream_id"
-file          = "src/streams.rs"
-
-[[functions]]
-upstream_name = "streamParseID"
-local_name    = "parse_stream_id"
-file          = "src/streams.rs"
-
-[[functions]]
 upstream_name = "processCommand"
 local_name    = "dispatch"
 file          = "src/server.rs"
@@ -306,53 +250,8 @@ file          = "src/server.rs"
 # ── Test mappings ────────────────────────────────────────────────────────────
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
-# Redis exposes a wire protocol (RESP) on TCP, not REST, but cave-cache also
-# offers a REST shim in src/routes.rs for the cave-runtime control plane.
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "GET <key>"
-local_path    = "/api/v1/cache/keys/{key}"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "SET <key>"
-local_path    = "/api/v1/cache/keys"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "EXPIRE <key>"
-local_path    = "/api/v1/cache/keys/{key}/expire"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "INCR <key>"
-local_path    = "/api/v1/cache/keys/{key}/incr"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "DECR <key>"
-local_path    = "/api/v1/cache/keys/{key}/decr"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "INFO"
-local_path    = "/api/v1/cache/stats"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "PUBLISH <channel>"
-local_path    = "/api/v1/cache/pubsub/publish"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "SUBSCRIBE <channel>"
-local_path    = "/api/v1/cache/pubsub/{channel}"
-
-[[surfaces]]
-kind          = "http"
-upstream_path = "MULTI/EXEC pipeline"
-local_path    = "/api/v1/cache/pipeline"
+# None: Redis speaks RESP, and the REST paths beside it were compiled by nobody
+# and are gone.
 
 [portal_ui]
 upstream_ui  = "RedisInsight (external)"
@@ -371,7 +270,7 @@ last_audit   = "2026-05-11"
 
 [[mapped]]
 upstream_pkg = "redis:src/server.c"
-local_files  = ["src/cache.rs", "src/engine.rs", "src/lib.rs"]
+local_files  = ["src/server.rs", "src/lib.rs"]
 note         = "Server bootstrap, event loop, command dispatch"
 
 [[mapped]]
@@ -391,12 +290,12 @@ note         = "GET / SET / GETRANGE / SETRANGE / APPEND / INCR / DECR / GETSET"
 
 [[mapped]]
 upstream_pkg = "redis:src/t_list.c"
-local_files  = ["src/commands/lists.rs", "src/lists.rs"]
+local_files  = ["src/commands/lists.rs"]
 note         = "LPUSH / RPUSH / LPOP / RPOP / LRANGE / LINSERT / LREM / LSET / BLPOP"
 
 [[mapped]]
 upstream_pkg = "redis:src/t_hash.c"
-local_files  = ["src/commands/hashes.rs", "src/hashes.rs"]
+local_files  = ["src/commands/hashes.rs"]
 note         = "HSET / HGET / HDEL / HEXISTS / HKEYS / HVALS / HINCRBY"
 
 [[mapped]]
@@ -431,7 +330,7 @@ note         = "PFADD / PFCOUNT / PFMERGE"
 
 [[mapped]]
 upstream_pkg = "redis:src/expire.c"
-local_files  = ["src/expiry.rs", "src/commands/expiry.rs"]
+local_files  = ["src/commands/expiry.rs"]
 note         = "EXPIRE / EXPIREAT / TTL / PERSIST + lazy expiry sweep"
 
 [[mapped]]
@@ -441,7 +340,7 @@ note         = "ACL SETUSER / GETUSER / WHOAMI / LIST / CAT"
 
 [[mapped]]
 upstream_pkg = "redis:src/connection.c + src/pubsub.c"
-local_files  = ["src/pubsub.rs", "src/commands/pubsub.rs"]
+local_files  = ["src/commands/pubsub.rs"]
 note         = "PUBLISH / SUBSCRIBE / PSUBSCRIBE / channel routing"
 
 [[mapped]]

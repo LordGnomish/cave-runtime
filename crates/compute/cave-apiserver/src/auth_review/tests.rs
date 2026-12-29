@@ -402,25 +402,3 @@ fn rules_review_roundtrip() {
     let r2: SelfSubjectRulesReview = serde_json::from_str(&s).unwrap();
     assert_eq!(r2.spec.namespace, "default");
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// `#[ignore]` — gated on real authn/authz integration
-// ─────────────────────────────────────────────────────────────────────────────
-
-#[test]
-#[cfg(feature = "live-integration")]
-fn token_review_with_oidc_jwks_verification() {
-    // pending: requires JWKS fetch + RS256 verification
-}
-
-#[test]
-#[cfg(feature = "live-integration")]
-fn webhook_authorizer_round_trip() {
-    // pending: requires webhook subprovider — `authorization.Webhook`
-}
-
-#[test]
-#[cfg(feature = "live-integration")]
-fn rules_review_aggregates_rolebinding_clusterrolebinding() {
-    // pending: requires real RBAC ruleresolver — combine RB + CRB rules
-}

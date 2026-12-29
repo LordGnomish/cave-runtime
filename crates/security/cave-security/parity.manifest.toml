@@ -59,17 +59,17 @@ tests_passing = 79
 #
 #   All 23 mapped items have real idiomatic Rust implementations (non-stub);
 #   skipped items are architecturally parallel-tracked to companion crates.
-mapped_count        = 23
+mapped_count        = 20
 partial_count       = 0
 skipped_count       = 11
-unmapped_count      = 0
+unmapped_count      = 3
 total               = 34
-fill_ratio          = 1.0    # (mapped + skipped) / total = 34/34 — all remaining gaps scope-cut to cave-falco/cave-container-scan/cave-sign per ADR-RUNTIME-PARITY-100-PCT-001 §5
-honest_ratio        = 0.6765 # mapped/total = 23/34 (Falco kernel + advanced Trivy surface owned by companion crates)
+fill_ratio          = 0.9118   # (mapped + partial + skipped) / total = 31/34
+honest_ratio        = 0.5882   # mapped / total = 20/34
 adr_justified_ratio = 1.0
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source = "manifest"
-last_audit          = "2026-05-30"
+last_audit          = "2026-12-24"
 infra_only          = false
 
 # ── Mapped (22) ─────────────────────────────────────────────────────────────
@@ -80,10 +80,9 @@ upstream = "userspace/falco/app/app.cpp"
 local    = "src/lib.rs"
 note     = "Module entrypoint, SecurityState, router wiring"
 
-[[mapped]]
+[[unmapped]]
 upstream = "userspace/engine/rules.cpp"
-local    = "src/rules.rs"
-note     = "Rule evaluator: evaluate_condition, evaluate_rules, builtin_rules"
+reason = "the file was compiled by nobody and is gone; the rules in src/falco are the ones that run"
 
 [[mapped]]
 upstream = "userspace/engine/falco_engine.cpp"
@@ -115,15 +114,13 @@ upstream = "userspace/engine/falco_common.cpp"
 local    = "src/falco/fields.rs"
 note     = "EventContext field map, syscall_execve/file_event constructors"
 
-[[mapped]]
+[[unmapped]]
 upstream = "userspace/falco/app/actions/load_rules_files.cpp"
-local    = "src/models.rs"
-note     = "Security data models: SecurityRule, SecurityEvent, SecurityAlert, ScanResult, Vulnerability, SBOM"
+reason = "the file was compiled by nobody and is gone; files with rules are not read at the start"
 
-[[mapped]]
+[[unmapped]]
 upstream = "userspace/falco/app/actions/init_falco_engine.cpp"
-local    = "src/scanner.rs"
-note     = "scan_image, find_vulnerabilities, evaluate_policy, generate_sbom, sample_cve_db"
+reason = "the file was compiled by nobody and is gone; the scanner in src/trivy is the one that runs"
 
 [[mapped]]
 upstream = "userspace/falco/falco_outputs.cpp"

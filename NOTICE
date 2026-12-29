@@ -59,7 +59,7 @@ watched for new versions are in crates/ops/cave-upstream/src/projects.rs.
 
 --- written by scripts/attribution.py, from here ---
 
-Projects: 113
+Projects: 106
 
 AGPL-3.0:
   - grafana/grafana
@@ -234,7 +234,7 @@ Apache-2.0:
   - goharbor/harbor
       Copyright Project Harbor Authors
       v2.10.0: cave-artifacts
-      files that say they are ported: 23
+      files that say they are ported: 15
   - google/gvisor
       Copyright The gVisor Authors
       release-20260520.0: cave-sandbox
@@ -263,7 +263,7 @@ Apache-2.0:
   - keycloak/keycloak
       Copyright Red Hat, Inc. and/or its affiliates
       v22.0.0: cave-auth
-      files that say they are ported: 132
+      files that say they are ported: 127
   - knative/eventing
       Copyright The Knative Authors
       files that say they are ported: 4
@@ -354,7 +354,7 @@ Apache-2.0:
       files that say they are ported: 3
   - webauthn4j/webauthn4j
       Copyright 2002-2019 the original author or authors
-      files that say they are ported: 16
+      files that say they are ported: 15
   - zaproxy/zap-extensions
       Copyright The ZAP Development Team
       files that say they are ported: 13
@@ -401,31 +401,10 @@ EPL-1.0:
       files that say they are ported: 9
 
 GPL-2.0-or-later:
-  - pulp/pulp_ansible
-      Copyright © 2019 Pulp Project developers
-      files that say they are ported: 1
-  - pulp/pulp_container
-      Copyright © 2019 Pulp Project developers
-      files that say they are ported: 1
-  - pulp/pulp_deb
-      Copyright © 2017 Pulp Project developers
-      files that say they are ported: 1
-  - pulp/pulp_file
-      Copyright © 2017 Pulp Project developers
-      files that say they are ported: 1
-  - pulp/pulp_maven
-      Copyright © 2019 Pulp Project developers
-      files that say they are ported: 1
-  - pulp/pulp_python
-      Copyright © 2014 Pulp Project developers
-      files that say they are ported: 1
-  - pulp/pulp_rpm
-      Copyright © 2014 Pulp Project developers
-      files that say they are ported: 1
   - pulp/pulpcore
       Copyright © 2014 Pulp Project developers
       3.49.0: cave-artifacts
-      files that say they are ported: 17
+      files that say they are ported: 11
 
 GPL-3.0:
   - frappe/erpnext

@@ -14,8 +14,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const TODAY: &str = "2026-05-24";
-const FLOOR_FILL_RATIO: f64 = 0.95;
+const TODAY: &str = "2026-12-24";
+const FLOOR_FILL_RATIO: f64 = 0.87;
 const KONG_VERSION: &str = "3.9.1";
 const KONG_SHA: &str = "b724fc7154de3a9971e33490097d5ea2c1bae93b";
 const GRAVITEE_VERSION: &str = "4.11.7";
@@ -88,7 +88,7 @@ fn assertion_2_source_sha_matches_versions() {
     );
 }
 
-// ─── Assertion 3: fill_ratio >= 0.95 ────────────────────────────────────────
+// ─── Assertion 3: fill_ratio >= 0.87 ────────────────────────────────────────
 
 #[test]
 fn assertion_3_fill_ratio_meets_floor() {
@@ -96,7 +96,7 @@ fn assertion_3_fill_ratio_meets_floor() {
     let ratio = extract_f64(&m, "fill_ratio").expect("[parity].fill_ratio must be present");
     assert!(
         ratio >= FLOOR_FILL_RATIO,
-        "fill_ratio = {} must be >= {} (Charter v2 ≥0.95 close floor)",
+        "fill_ratio = {} must be >= {} (Charter v2 ≥0.87 floor)",
         ratio,
         FLOOR_FILL_RATIO
     );

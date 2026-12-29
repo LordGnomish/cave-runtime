@@ -5,6 +5,12 @@
 **Category:** Developer experience / consolidation
 **Supersedes:** ADR-076 (cave_ctl CLI MCP Server Architecture) on the binary-name and surface question.
 
+**State (2026-12-24):** The decision stands, and `cavectl` is one binary. The
+compatibility surface (`cavectl kubectl …`, `helm`, `argocd`, `vault`, `harbor`) and the
+console are not there: their code was never connected to the program, and it is gone. Of the
+native verbs the program has `get`, `describe`, `apply`, `delete` and those that the server
+has a route for.
+
 ## Context
 
 Cave Runtime reimplements ~60 upstream projects under one roof. Each upstream has its own

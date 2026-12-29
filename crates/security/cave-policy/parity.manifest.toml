@@ -51,17 +51,17 @@ description   = "Policy triumvirate — OPA v1.16.2 (Rego + REST) + Gatekeeper v
 source_root   = "src"
 
 [parity]
-fill_ratio            = 1.0
-honest_ratio          = 0.6154
+fill_ratio            = 0.9615
+honest_ratio          = 0.5769   # (mapped + partial) / total = 30/52
 adr_justified_ratio   = 1.0      # 20 [[skipped]] (19 cross-crate/Phase-2 + kyverno_engine_response_stream wire-format-detail formalized 2026-05-28) all cite parallel-track cave-* targets or wire-format details + ADR-justified
 adr_justification     = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001, ADR-RUNTIME-CLI-CONSOLIDATION-001, ADR-RUNTIME-SANDBOX-NO-FFI-001"
-mapped_count          = 29
+mapped_count          = 27
 partial_count         = 3
 skipped_count         = 20
-unmapped_count        = 0
+unmapped_count        = 2
 total                 = 52
 parity_ratio_source   = "manifest"
-last_audit            = "2026-05-30"
+last_audit            = "2026-12-24"
 infra_only            = false
 
 # ─── MAPPED surfaces (29; incl. topdown_http_send below) ────────────────────
@@ -201,15 +201,13 @@ local    = "src/expansion.rs"
 notes    = "Generator-resource expansion engine (2026-05-30 strict-TDD RED→GREEN tests/expansion_tdd.rs). Faithful port of the PURE core: Expand/expandResource/ValidateTemplate(self-edge)/mockNameForResource/ensureOwnerReference/expandRecursive(MAX_RECURSION_DEPTH=30) (system.go) + matchers/generators adjacency + templatesForGVK + directed-cycle detection (db.go; graph SCC primitive ported in-crate per ADR-RUNTIME-SANDBOX-NO-FFI-001, no new dep) + ApplyTo.matches/flatten (apply_to.go). Resources modeled as serde_json::Value (= unstructured.Unstructured); nil-mutation-system path honoured. 12 unit tests cover apply_to match/flatten, all 6 validation rejects incl. self-edge, deployment→pod expand (GVK rewrite + namespace inherit + mock name + ownerRef), no-match empty, two-hop recursive chain, and upsert-time cycle rejection. The controller drive-path (reconcile/readiness/periodic-audit) remains Phase-2 skipped (k8s-controller-runtime)."
 
 # ---- Engine legacy (2) ----
-[[mapped]]
+[[unmapped]]
 upstream = "internal/policy/ast/policy.go"
-local    = "src/engine/ast.rs"
-notes    = "Pre-Charter-v2 policy AST kept for backward compat with cave-runtime callers"
+reason = "the file was compiled by nobody and is gone; the evaluator in src/rego is the one that runs"
 
-[[mapped]]
+[[unmapped]]
 upstream = "internal/policy/eval/eval.go"
-local    = "src/engine/eval.rs"
-notes    = "Legacy policy evaluator used by cave-runtime admission webhook"
+reason = "the file was compiled by nobody and is gone; the evaluator in src/rego is the one that runs"
 
 # ─── PARTIAL surfaces (3) ───────────────────────────────────────────────────
 

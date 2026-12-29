@@ -136,7 +136,7 @@ say whether anything was taken from it, and they are not counted.
 | cave-ai-obs | langfuse/langfuse | written anew | 0 | 0 |
 | cave-alerts | prometheus/alertmanager | ported in part | 1 | 1 |
 | cave-apiserver | kubernetes/kubernetes, kubernetes-sigs/structured-merge-diff | ported in part | 7 | 2 |
-| cave-artifacts | pulp/pulpcore, goharbor/harbor, sonatype/nexus-public, pulp/pulp_ansible, pulp/pulp_container, pulp/pulp_deb, pulp/pulp_file, pulp/pulp_maven, pulp/pulp_python, pulp/pulp_rpm, sigstore/cosign | ported in part | 58 | 0 |
+| cave-artifacts | pulp/pulpcore, goharbor/harbor, sonatype/nexus-public, sigstore/cosign | ported in part | 37 | 0 |
 | cave-auth | keycloak/keycloak, webauthn4j/webauthn4j | ported in part | 103 | 3 |
 | cave-backup | vmware-tanzu/velero | ported in part | 3 | 0 |
 | cave-bench | aquasecurity/kube-bench, kubescape/kubescape | ported in part | 6 | 0 |
@@ -147,7 +147,6 @@ say whether anything was taken from it, and they are not counted.
 | cave-chaos | chaos-mesh/chaos-mesh | written anew | 0 | 0 |
 | cave-chat | danny-avila/LibreChat | ported in part | 2 | 2 |
 | cave-cilium | cilium/cilium, cilium/cilium/bpf, cilium/ebpf | ported in part | 7 | 1 |
-| cave-cli | keycloak/keycloak, webauthn4j/webauthn4j | ported in part | 5 | 0 |
 | cave-cloud-controller-manager | kubernetes/kubernetes | ported in part | 2 | 0 |
 | cave-cluster | kubernetes-sigs/cluster-api | written anew | 0 | 0 |
 | cave-compliance | open-policy-agent/gatekeeper | written anew | 0 | 0 |
@@ -235,7 +234,7 @@ say whether anything was taken from it, and they are not counted.
 | cave-vulns | DefectDojo/django-DefectDojo, DependencyTrack/dependency-track | ported in part | 22 | 1 |
 | cave-workflows | argoproj/argo-workflows | written anew | 0 | 1 |
 
-Our own, after no other project: cave-db, cave-docs-site, cave-ebpf-common, cave-kernel, cave-ledger, cave-llm-tracker, cave-runbook, cave-runtime, cave-runtime-tracker, cave-upstream, cave-upstream-watchd.
+Our own, after no other project: cave-cli, cave-db, cave-docs-site, cave-ebpf-common, cave-kernel, cave-ledger, cave-llm-tracker, cave-runbook, cave-runtime, cave-runtime-tracker, cave-upstream, cave-upstream-watchd.
 
 <!-- to here -->
 

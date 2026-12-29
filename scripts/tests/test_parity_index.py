@@ -142,6 +142,22 @@ class Named(unittest.TestCase):
                 self.assertEqual(sorted(name for name in ours if name.split("::")[-1] not in runs), [])
 
 
+class Files(unittest.TestCase):
+    """A file that is gone does nothing."""
+
+    def test_a_file_that_a_manifest_maps_is_there(self):
+        gone = []
+        for path in sorted(REPO.glob("crates/*/*/parity.manifest.toml")):
+            manifest = tomllib.loads(path.read_text("utf-8"))
+            for kind in ("files", "functions", "mapped", "partial"):
+                for entry in manifest.get(kind, []):
+                    said = str([entry.get(key) for key in ("local", "file", "local_files", "src")])
+                    for file in re.findall(r"(?:\.\./[\w./-]+/)?(?:src|tests)/[\w./-]+\.rs", said):
+                        if not (path.parent / file).is_file():
+                            gone.append(f"{path.parent.name}: {file}")
+        self.assertEqual(gone, [])
+
+
 class Counts(unittest.TestCase):
     # These two were like that before this test, and wait for a recount.
     KNOWN = {"cave-cache", "cave-container-scan"}

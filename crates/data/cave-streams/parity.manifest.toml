@@ -410,7 +410,7 @@ last_audit   = "2026-05-11"
 
 [[mapped]]
 upstream_pkg = "apache/kafka:clients/src/main/java/org/apache/kafka/common/protocol"
-local_files  = ["src/kafka_protocol.rs", "src/protocol.rs"]
+local_files  = ["src/protocol.rs"]
 note         = "Kafka protocol versioning + ApiVersions + KIP-482 flexible versions"
 
 [[mapped]]
@@ -425,22 +425,22 @@ note         = "Broker process — KafkaApis dispatch, ApiKey routing"
 
 [[mapped]]
 upstream_pkg = "apache/kafka:storage/src/main/java/.../log"
-local_files  = ["src/segment_log.rs", "src/storage.rs"]
+local_files  = ["src/segment_log.rs"]
 note         = "Per-partition append-only segment log + index files"
 
 [[mapped]]
 upstream_pkg = "apache/kafka:core/.../log/LogCompaction"
-local_files  = ["src/log_compaction.rs", "src/compaction.rs"]
+local_files  = ["src/log_compaction.rs"]
 note         = "Log-compaction tombstone-keyed retention"
 
 [[mapped]]
 upstream_pkg = "apache/kafka:clients/src/.../producer"
-local_files  = ["src/producer.rs", "src/idempotent_producer.rs"]
+local_files  = ["src/idempotent_producer.rs"]
 note         = "Producer client — acks + idempotent producer ID semantics"
 
 [[mapped]]
 upstream_pkg = "apache/kafka:clients/src/.../consumer"
-local_files  = ["src/consumer.rs", "src/consumer_group.rs", "src/incremental_rebalance.rs"]
+local_files  = ["src/consumer_group.rs", "src/incremental_rebalance.rs"]
 note         = "Consumer + ConsumerGroup coordinator + incremental cooperative rebalance"
 
 [[mapped]]
@@ -450,7 +450,7 @@ note         = "EOS transactions — TxnId + producer epoch + markers"
 
 [[mapped]]
 upstream_pkg = "apache/kafka:metadata/.../partitioned_topic"
-local_files  = ["src/partitioned_topic.rs", "src/topic.rs"]
+local_files  = ["src/partitioned_topic.rs"]
 note         = "Topic + partition metadata"
 
 [[mapped]]
@@ -465,8 +465,8 @@ note         = "Per-client + per-user produce/fetch quotas"
 
 [[mapped]]
 upstream_pkg = "apache/kafka:streams/src/main/java"
-local_files  = ["src/streams_api.rs"]
-note         = "Kafka Streams API surface (KStream / KTable) — DSL stub"
+local_files  = ["src/kafka_streams_processor.rs"]
+note         = "The processor topology of Kafka Streams; the DSL (KStream / KTable) is not there"
 
 [[mapped]]
 upstream_pkg = "apache/kafka:connect/api"
@@ -495,7 +495,7 @@ note         = "Pulsar consumer dispatcher (Exclusive / Shared / Failover / Key_
 
 [[mapped]]
 upstream_pkg = "common:tenant + cursor + mirror"
-local_files  = ["src/tenant.rs", "src/unified_cursor.rs", "src/mirror.rs", "src/compression.rs", "src/admin.rs"]
+local_files  = ["src/tenant.rs", "src/unified_cursor.rs", "src/mirror.rs", "src/compression.rs"]
 note         = "Cave-side multi-tenant scoping + unified consumer cursor + mirroring + compression"
 
 [[mapped]]

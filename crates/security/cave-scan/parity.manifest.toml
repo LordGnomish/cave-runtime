@@ -610,7 +610,7 @@ local_path    = "/admin/scan/trivy/{images,filesystems,iac,secrets}"
 [[surfaces]]
 kind          = "cli"
 upstream_path = "trivy image|fs|config|secret|license|sbom"
-local_path    = "cavectl scan {image,fs,config,secret,license,sbom}"
+local_path    = "cavectl scan {image,config}"
 
 [[surfaces]]
 kind          = "observability"

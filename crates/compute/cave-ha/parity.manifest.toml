@@ -22,14 +22,14 @@ url     = "https://github.com/etcd-io/etcd"
 # 2026-05-29 Charter v2 close — fill_ratio 0.0 → 1.0
 #
 # Counting model (ADR-RUNTIME-PARITY-100-PCT-001):
-#   mapped   = 63  (29 [[files]] + 22 [[functions]] + 12 [[surfaces]])
+#   mapped   = 35  (25 [[files]] + 10 [[functions]])
 #              An entry names what the local file does the work of. It is no port
 #              line by line; README.md has what raft 3.7 does beyond it.
 #   skipped  = 11  (etcd surfaces out of scope per §5 categories below)
-#   unmapped = 0
+#   unmapped = 28  (files, functions and paths that nobody compiled)
 #   total    = 74
-#   fill_ratio = (63 + 0 + 11) / 74 = 1.0
-#   honest_ratio = 63 / 74 = 0.8514 (real baseline — no inflation)
+#   fill_ratio = (35 + 0 + 11) / 74 = 0.6216
+#   honest_ratio = 35 / 74 = 0.4730
 #   Until 2026-12-28 it counted 31 names of tests too: etcd has one of them, and
 #   that one is about something else.
 #
@@ -45,14 +45,14 @@ url     = "https://github.com/etcd-io/etcd"
 # go.etcd.io/raft v3.7.0. Three skipped entries named folders that are not there
 # any more (client/v2, v2http) or were never there (third_party) and are gone.
 #
-mapped_count    = 63
+mapped_count    = 35
 partial_count   = 0
 skipped_count   = 11
-unmapped_count  = 0
+unmapped_count  = 28
 total           = 74
-fill_ratio      = 1.0
-honest_ratio    = 0.8514  # 63/74 — real implementation baseline, no inflation
-adr_justified_ratio  = 1.0
+fill_ratio      = 0.6216   # (mapped + partial + skipped) / total = 46/74
+honest_ratio    = 0.4730   # mapped / total = 35/74
+adr_justified_ratio  = 0.6216
 adr_justification    = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source  = "manifest"
 last_audit  = "2026-12-28"
@@ -99,7 +99,7 @@ reason        = "etcd lease renewal server (keepalive loop, expiry). ADR §5 par
 [[skipped]]
 upstream_path = "server/etcdserver/api/v3rpc/"
 category      = "spec-stubs"
-reason        = "etcd gRPC server stubs (maintenance/kv/watch/cluster RPC wrappers). ADR §5 spec/UI: wire-format RPC surface is owned by cave-apiserver; cave-ha exposes internal HTTP routes (src/routes.rs) without duplicating gRPC bindings."
+reason        = "etcd gRPC server stubs (maintenance/kv/watch/cluster RPC wrappers). ADR §5 spec/UI: wire-format RPC surface is owned by cave-apiserver; cave-ha exposes internal HTTP routes (src/api) without duplicating gRPC bindings."
 
 [[skipped]]
 upstream_path = "api/etcdserverpb/gw/"
@@ -171,17 +171,17 @@ local    = "src/raft/kernel_bridge.rs"
 upstream = "server/etcdserver/server.go"
 local    = "src/lib.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "server/etcdserver/api/membership/cluster.go"
-local    = "src/models.rs"
+reason = "the file was compiled by nobody and is gone; src/raft/membership.rs has an entry of its own"
 
 [[files]]
 upstream = "server/etcdserver/api/v3rpc/maintenance.go"
-local    = "src/routes.rs"
+local    = "src/api/mod.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "server/etcdserver/api/etcdhttp/health.go"
-local    = "src/health.rs"
+reason = "the file was compiled by nobody and is gone; src/ha/health.rs has an entry of its own"
 
 [[files]]
 upstream = "server/etcdserver/api/v3rpc/member.go"
@@ -199,17 +199,17 @@ local    = "src/transport/tcp.rs"
 upstream = "server/etcdserver/api/rafthttp/peer.go"
 local    = "src/transport/mod.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "server/etcdserver/server_test.go"
-local    = "src/failover.rs"
+reason = "the file was compiled by nobody and is gone; src/ha/failover.rs has an entry of its own"
 
-[[files]]
+[[unmapped]]
 upstream = "server/etcdserver/raft.go"
-local    = "src/replication.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[files]]
 upstream = "server/storage/backend/backend.go"
-local    = "src/snapshot.rs"
+local    = "src/raft/snapshot.rs"
 
 [[files]]
 upstream = "server/etcdmain/config.go"
@@ -281,65 +281,53 @@ upstream_name = "Stop"
 local_name    = "shutdown"
 file          = "src/raft/node.rs"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "checkQuorumActive"
-local_name    = "split_brain_protection"
-file          = "src/failover.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "campaignTransfer"
-local_name    = "trigger_failover"
-file          = "src/failover.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "transferLeader"
-local_name    = "graceful_handoff"
-file          = "src/failover.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "fenceLeader"
-local_name    = "fencing"
-file          = "src/failover.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "Health"
-local_name    = "cluster_health"
-file          = "src/health.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "checkLeader"
-local_name    = "quorum_check"
-file          = "src/health.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "checkPartition"
-local_name    = "network_partition_detection"
-file          = "src/health.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "ReplicateEntries"
-local_name    = "replicate_state"
-file          = "src/replication.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "syncReplicate"
-local_name    = "sync_replication"
-file          = "src/replication.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "asyncReplicate"
-local_name    = "async_replication"
-file          = "src/replication.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "DetectLag"
-local_name    = "detect_lag"
-file          = "src/replication.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "catchUp"
-local_name    = "catch_up"
-file          = "src/replication.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[functions]]
 upstream_name = "snapshotInitiate"
@@ -353,65 +341,53 @@ file          = "src/dr/recovery.rs"
 
 # ── Surface mappings ─────────────────────────────────────────────────────────
 
-[[surfaces]]
-kind          = "http"
+[[unmapped]]
 upstream_path = "/v3/maintenance/status"
-local_path    = "/api/v1/ha/status"
+reason = "the file was compiled by nobody and is gone; cave-ha has no paths"
 
-[[surfaces]]
-kind          = "http"
+[[unmapped]]
 upstream_path = "/v3/cluster/member/list"
-local_path    = "/api/v1/ha/topology"
+reason = "the file was compiled by nobody and is gone; cave-ha has no paths"
 
-[[surfaces]]
-kind          = "http"
+[[unmapped]]
 upstream_path = "/v3/cluster/member/add"
-local_path    = "/api/v1/ha/join"
+reason = "the file was compiled by nobody and is gone; cave-ha has no paths"
 
-[[surfaces]]
-kind          = "http"
+[[unmapped]]
 upstream_path = "/v3/cluster/member/remove"
-local_path    = "/api/v1/ha/leave"
+reason = "the file was compiled by nobody and is gone; cave-ha has no paths"
 
-[[surfaces]]
-kind          = "http"
+[[unmapped]]
 upstream_path = "/v3/maintenance/transfer-leadership"
-local_path    = "/api/v1/ha/failover"
+reason = "the file was compiled by nobody and is gone; cave-ha has no paths"
 
-[[surfaces]]
-kind          = "http"
+[[unmapped]]
 upstream_path = "/v3/maintenance/move-leader"
-local_path    = "/api/v1/ha/handoff"
+reason = "the file was compiled by nobody and is gone; cave-ha has no paths"
 
-[[surfaces]]
-kind          = "http"
+[[unmapped]]
 upstream_path = "/v3/cluster/replication"
-local_path    = "/api/v1/ha/replication"
+reason = "the file was compiled by nobody and is gone; cave-ha has no paths"
 
-[[surfaces]]
-kind          = "http"
+[[unmapped]]
 upstream_path = "/v3/maintenance/snapshot"
-local_path    = "/api/v1/ha/dr/status"
+reason = "the file was compiled by nobody and is gone; cave-ha has no paths"
 
-[[surfaces]]
-kind          = "http"
+[[unmapped]]
 upstream_path = "/v3/maintenance/defragment"
-local_path    = "/api/v1/ha/dr/failover"
+reason = "the file was compiled by nobody and is gone; cave-ha has no paths"
 
-[[surfaces]]
-kind          = "http"
+[[unmapped]]
 upstream_path = "/v3/maintenance/alarm"
-local_path    = "/api/v1/ha/dr/test"
+reason = "the file was compiled by nobody and is gone; cave-ha has no paths"
 
-[[surfaces]]
-kind          = "http"
+[[unmapped]]
 upstream_path = "/health"
-local_path    = "/api/v1/ha/health"
+reason = "the file was compiled by nobody and is gone; cave-ha has no paths"
 
-[[surfaces]]
-kind          = "http"
+[[unmapped]]
 upstream_path = "/v3/maintenance/raft-state"
-local_path    = "/api/v1/ha/raft/state"
+reason = "the file was compiled by nobody and is gone; cave-ha has no paths"
 
 [portal_ui]
 upstream_ui  = "(CRD-only)"

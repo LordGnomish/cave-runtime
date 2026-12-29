@@ -4,7 +4,6 @@
 
 pub mod aggregate;
 pub mod delete;
-pub mod dml;
 pub mod functions;
 pub mod insert;
 pub mod select;

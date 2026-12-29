@@ -28,17 +28,17 @@ url        = "https://github.com/opencost/opencost"
 #             cli-replaced / runtime-bootstrap / plugin-framework / parallel-track)
 # unmapped: 0
 # fill_ratio = (10 + 0 + 10) / 20 = 1.0
-mapped_count        = 10
+mapped_count        = 9
 partial_count       = 0
 skipped_count       = 10
-unmapped_count      = 0
+unmapped_count      = 1
 total               = 20
-fill_ratio          = 1.0
-honest_ratio        = 0.50   # mapped / total = 10/20; core cost-model covered; infra-layer cuts are genuine out-of-scope
+fill_ratio          = 0.95   # (mapped + partial + skipped) / total = 19/20
+honest_ratio        = 0.45   # mapped / total = 9/20
 adr_justified_ratio = 1.0
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source = "manifest"
-last_audit          = "2026-05-29"
+last_audit          = "2026-12-24"
 infra_only          = false
 
 [module]
@@ -135,17 +135,13 @@ local         = "src/lib.rs"
 upstream_type = "state-management"
 notes         = "CostStore/CostState with Arc<RwLock<>>, default pricing seed, router factory"
 
-[[mapped]]
+[[unmapped]]
 # OpenCost pkg/costmodel — cost entry summarization and team-level analysis
 # Covers: summarize_by_team, is_over_budget, alert_threshold_usd, is_near_budget,
 #         top_services_by_cost — team/service-level cost engine.
-# Note: engine.rs is present in src/ but not pub-re-exported from lib.rs;
-#       it implements team-oriented cost analysis with CostEntry/CostBudget/CostSummary
-#       types that complement the K8s-native allocation model.
 upstream_path = "pkg/costmodel/engine"
-local         = "src/engine.rs"
 upstream_type = "cost-engine"
-notes         = "summarize_by_team, is_over_budget, is_near_budget, top_services_by_cost — maps OpenCost team/service aggregation"
+reason = "the file was compiled by nobody and is gone; nothing sums up by team"
 
 # ─── Skipped ─────────────────────────────────────────────────────────────────
 

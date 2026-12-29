@@ -14,7 +14,7 @@ use axum::{
     Router,
     body::Bytes,
     extract::{OriginalUri, Path, Query, State},
-    http::{HeaderMap, StatusCode, Uri, header, uri::Authority},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header, uri::Authority},
     response::{IntoResponse, Response},
     routing::{delete, get, head, post, put},
 };
@@ -71,6 +71,7 @@ struct ObjectQuery {
     #[serde(rename = "versionId")]
     version_id: Option<String>,
     tagging: Option<String>,
+    acl: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -109,6 +110,9 @@ async fn create_bucket(
     Query(q): Query<BucketQuery>,
     body: Bytes,
 ) -> Response {
+    if let Err(answer) = no_other_acl(&headers, &format!("/{bucket}")) {
+        return answer;
+    }
     // Sub-resource handlers
     if q.versioning.is_some() {
         return put_bucket_versioning(state, bucket, body).await;
@@ -126,7 +130,7 @@ async fn create_bucket(
         return put_bucket_encryption(state, bucket, body).await;
     }
     if q.acl.is_some() {
-        return put_bucket_acl(state, bucket, body).await;
+        return put_bucket_acl(state, bucket, &headers, &body).await;
     }
     if q.tagging.is_some() {
         return put_bucket_tagging(state, bucket, body).await;
@@ -449,9 +453,46 @@ async fn put_bucket_encryption(state: Arc<StoreState>, bucket: String, body: Byt
     }
 }
 
-async fn put_bucket_acl(state: Arc<StoreState>, bucket: String, body: Bytes) -> Response {
-    // For now just return OK (ACL is tracked on the bucket)
-    StatusCode::OK.into_response()
+/// Everything here is private, and the policy of a bucket says who else may.
+/// S3 calls that "bucket owner enforced": a list that says the same is taken,
+/// and every other one is refused.
+fn no_other_acl(headers: &HeaderMap, resource: &str) -> Result<(), Response> {
+    let same =
+        |value: &HeaderValue| matches!(value.to_str(), Ok("private" | "bucket-owner-full-control"));
+    let named = headers.get("x-amz-acl").is_none_or(same);
+    let granted = headers
+        .keys()
+        .any(|name| name.as_str().starts_with("x-amz-grant-"));
+    match named && !granted {
+        true => Ok(()),
+        false => Err(acl_refused(resource)),
+    }
+}
+
+fn acl_refused(resource: &str) -> Response {
+    s3_error(
+        StatusCode::BAD_REQUEST,
+        "AccessControlListNotSupported",
+        "The bucket does not allow ACLs. Its policy says who may use it.",
+        resource,
+    )
+}
+
+/// The headers have been looked at before.
+async fn put_bucket_acl(
+    state: Arc<StoreState>,
+    bucket: String,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Response {
+    let resource = format!("/{bucket}?acl");
+    if !body.is_empty() || !headers.contains_key("x-amz-acl") {
+        return acl_refused(&resource);
+    }
+    match state.s3.head_bucket(&bucket).await {
+        Ok(_) => StatusCode::OK.into_response(),
+        Err(e) => store_error_response(e, &resource),
+    }
 }
 
 async fn put_bucket_tagging(state: Arc<StoreState>, bucket: String, body: Bytes) -> Response {
@@ -482,8 +523,25 @@ async fn put_object(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let resource = format!("/{bucket}/{key}");
+    if let Err(answer) = no_other_acl(&headers, &resource) {
+        return answer;
+    }
+    if q.acl.is_some() {
+        if !body.is_empty() || !headers.contains_key("x-amz-acl") {
+            return acl_refused(&resource);
+        }
+        return match state.s3.head_object(&bucket, &key, None).await {
+            Ok(_) => StatusCode::OK.into_response(),
+            Err(e) => store_error_response(e, &resource),
+        };
+    }
+
     // Multipart part upload
     if let (Some(upload_id), Some(part_number)) = (&q.upload_id, q.part_number) {
+        if let Err(e) = state.s3.is_upload_of(&bucket, &key, upload_id).await {
+            return store_error_response(e, &format!("/{bucket}/{key}"));
+        }
         return upload_part(state, upload_id.clone(), part_number, body).await;
     }
 
@@ -721,6 +779,9 @@ async fn delete_object(
 ) -> Response {
     // Abort multipart upload
     if let Some(upload_id) = &q.upload_id {
+        if let Err(e) = state.s3.is_upload_of(&bucket, &key, upload_id).await {
+            return store_error_response(e, &format!("/{bucket}/{key}"));
+        }
         return match state.s3.abort_multipart_upload(upload_id).await {
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
             Err(e) => store_error_response(e, &format!("/{bucket}/{key}?uploadId={upload_id}")),
@@ -768,6 +829,9 @@ async fn post_object(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(answer) = no_other_acl(&headers, &format!("/{bucket}/{key}")) {
+        return answer;
+    }
     // Initiate multipart upload
     if q.uploads.is_some() {
         let content_type = headers
@@ -791,6 +855,9 @@ async fn post_object(
 
     // Complete multipart upload
     if let Some(ref upload_id) = q.upload_id {
+        if let Err(e) = state.s3.is_upload_of(&bucket, &key, upload_id).await {
+            return store_error_response(e, &format!("/{bucket}/{key}"));
+        }
         // Parse the CompleteMultipartUpload XML body
         // Parts: <Part><PartNumber>N</PartNumber><ETag>"etag"</ETag></Part>
         let parts = parse_complete_multipart_body(&body);
@@ -859,6 +926,9 @@ async fn list_parts_handler(
     Query(q): Query<ObjectQuery>,
 ) -> Response {
     if let Some(upload_id) = &q.upload_id {
+        if let Err(e) = state.s3.is_upload_of(&bucket, &key, upload_id).await {
+            return store_error_response(e, &format!("/{bucket}/{key}"));
+        }
         return match state.s3.list_parts(upload_id).await {
             Ok(parts) => {
                 let items: Vec<xml::PartItem> = parts

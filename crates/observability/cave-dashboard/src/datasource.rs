@@ -11,6 +11,7 @@ use crate::models::{
     DataFrame, DataFrameData, DataFrameSchema, DataSource, DataSourceHealthStatus, DataSourceType,
     DsQuery, FieldSchema, QueryResult,
 };
+use chrono::{DateTime, Months, TimeDelta, Utc};
 use std::collections::HashMap;
 
 // ─── URL builders ─────────────────────────────────────────────────────────────
@@ -118,26 +119,66 @@ pub fn health_check_url(ds: &DataSource) -> Option<String> {
     }
 }
 
+/// The client for one data source. It takes the certificates that the well-known
+/// authorities have signed or, when `jsonData.tlsCACert` has one in PEM, those of
+/// the own authority of the data source and no others.
+fn client_of(ds: &DataSource, seconds: u64) -> Result<reqwest::Client, String> {
+    // Another crate of a program can turn the library of the system on in
+    // `reqwest`, which then goes by other authorities and other rules.
+    let mut client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .timeout(std::time::Duration::from_secs(seconds));
+    if let Some(pem) = ds.json_data.get("tlsCACert").and_then(|v| v.as_str()) {
+        let own = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
+            .map_err(|e| format!("tlsCACert: {e}"))?;
+        if own.is_empty() {
+            return Err("tlsCACert: there is no certificate in it".into());
+        }
+        client = client.tls_built_in_root_certs(false);
+        for certificate in own {
+            client = client.add_root_certificate(certificate);
+        }
+    }
+    client.build().map_err(|e| format!("tlsCACert: {e}"))
+}
+
+/// What went wrong and why: `reqwest` alone only says that it could not ask.
+fn with_reason(error: reqwest::Error) -> String {
+    let mut said = error.to_string();
+    let mut reason = std::error::Error::source(&error);
+    while let Some(error) = reason {
+        said = format!("{said}: {error}");
+        reason = error.source();
+    }
+    said
+}
+
+fn unhealthy(message: String) -> DataSourceHealthStatus {
+    DataSourceHealthStatus {
+        status: "error".into(),
+        message,
+        details: None,
+    }
+}
+
 /// Perform a health check using reqwest (async).
 pub async fn check_health(ds: &DataSource) -> DataSourceHealthStatus {
     let Some(url) = health_check_url(ds) else {
-        return DataSourceHealthStatus {
-            status: "ok".into(),
-            message: "Health check not supported for this datasource type".into(),
-            details: None,
-        };
+        return unhealthy(format!(
+            "A data source of type {} cannot be asked yet.",
+            ds.ds_type
+        ));
     };
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .danger_accept_invalid_certs(true)
-        .build()
-        .unwrap_or_default();
+    let client = match client_of(ds, 5) {
+        Ok(client) => client,
+        Err(why) => return unhealthy(why),
+    };
 
     match client.get(&url).send().await {
         Ok(resp) if resp.status().is_success() => DataSourceHealthStatus {
             status: "ok".into(),
-            message: "Data source is working and can connect to Prometheus".into(),
+            message: "The data source answers.".into(),
             details: None,
         },
         Ok(resp) => DataSourceHealthStatus {
@@ -147,7 +188,7 @@ pub async fn check_health(ds: &DataSource) -> DataSourceHealthStatus {
         },
         Err(e) => DataSourceHealthStatus {
             status: "error".into(),
-            message: format!("Connection failed: {e}"),
+            message: format!("Connection failed: {}", with_reason(e)),
             details: None,
         },
     }
@@ -210,9 +251,36 @@ pub enum PrometheusVariableQuery {
 
 // ─── Query proxy ──────────────────────────────────────────────────────────────
 
-/// Execute a datasource query (stub — returns empty frames in demo mode).
-/// A production implementation would forward to the actual backend.
-pub async fn execute_query(ds: &DataSource, query: &DsQuery) -> QueryResult {
+/// The time that `said` means: `now`, `now-6h` (or s, m, d, w, M, y), milliseconds
+/// since 1970, or a date with its zone. Prometheus and Loki know only the last.
+fn time_of(said: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let Some(back) = said.strip_prefix("now") else {
+        return match said.parse() {
+            Ok(milliseconds) => DateTime::from_timestamp_millis(milliseconds),
+            Err(_) => said.parse().ok(),
+        };
+    };
+    if back.is_empty() {
+        return Some(now);
+    }
+    let unit = back.chars().last()?;
+    let count: u32 = back.strip_prefix('-')?.strip_suffix(unit)?.parse().ok()?;
+    let seconds = |each| now.checked_sub_signed(TimeDelta::seconds(i64::from(count) * each));
+    match unit {
+        's' => seconds(1),
+        'm' => seconds(60),
+        'h' => seconds(3600),
+        'd' => seconds(86_400),
+        'w' => seconds(604_800),
+        'M' => now.checked_sub_months(Months::new(count)),
+        'y' => now.checked_sub_months(Months::new(count.checked_mul(12)?)),
+        _ => None,
+    }
+}
+
+/// Asks Prometheus or Loki for the time between `from` and `to`. The other kinds
+/// cannot be asked yet, and the answer says so.
+pub async fn execute_query(ds: &DataSource, query: &DsQuery, from: &str, to: &str) -> QueryResult {
     // Extract common fields
     let expr = query
         .params
@@ -223,29 +291,50 @@ pub async fn execute_query(ds: &DataSource, query: &DsQuery) -> QueryResult {
 
     let ref_id = query.ref_id.clone();
 
+    let now = Utc::now();
+    let (Some(start), Some(end)) = (time_of(from, now), time_of(to, now)) else {
+        return QueryResult {
+            frames: vec![],
+            status: 400,
+            error: Some(format!("cannot read the time from {from:?} to {to:?}")),
+            error_source: Some("server".into()),
+        };
+    };
+    let (start, end) = (start.timestamp(), end.timestamp());
+
     match ds.ds_type {
-        DataSourceType::Prometheus => execute_prometheus_query(ds, &ref_id, expr).await,
-        DataSourceType::Loki => execute_loki_query(ds, &ref_id, expr).await,
-        _ => empty_result(&ref_id),
+        DataSourceType::Prometheus => execute_prometheus_query(ds, &ref_id, expr, start, end).await,
+        DataSourceType::Loki => execute_loki_query(ds, &ref_id, expr, start, end).await,
+        _ => error_result(
+            &ref_id,
+            &format!("a data source of type {} cannot be asked yet", ds.ds_type),
+        ),
     }
 }
 
-async fn execute_prometheus_query(ds: &DataSource, ref_id: &str, expr: &str) -> QueryResult {
-    let url = prometheus_range_url(&ds.url, expr, "now-1h", "now", "60s");
+async fn execute_prometheus_query(
+    ds: &DataSource,
+    ref_id: &str,
+    expr: &str,
+    start: i64,
+    end: i64,
+) -> QueryResult {
+    // Prometheus gives at most 11,000 points of a line.
+    let step = ((end - start) / 10_000).max(60).to_string();
+    let url = prometheus_range_url(&ds.url, expr, &start.to_string(), &end.to_string(), &step);
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .danger_accept_invalid_certs(true)
-        .build()
-        .unwrap_or_default();
+    let client = match client_of(ds, 30) {
+        Ok(client) => client,
+        Err(why) => return error_result(ref_id, &why),
+    };
 
     match client.get(&url).send().await {
         Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
             Ok(json) => parse_prometheus_response(ref_id, &json),
-            Err(e) => error_result(ref_id, &e.to_string()),
+            Err(e) => error_result(ref_id, &with_reason(e)),
         },
         Ok(resp) => error_result(ref_id, &format!("HTTP {}", resp.status())),
-        Err(e) => error_result(ref_id, &e.to_string()),
+        Err(e) => error_result(ref_id, &with_reason(e)),
     }
 }
 
@@ -318,20 +407,26 @@ fn parse_prometheus_response(ref_id: &str, json: &serde_json::Value) -> QueryRes
     }
 }
 
-async fn execute_loki_query(ds: &DataSource, ref_id: &str, expr: &str) -> QueryResult {
-    let url = loki_query_url(&ds.url, expr, "now-1h", "now", 1000);
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .unwrap_or_default();
+async fn execute_loki_query(
+    ds: &DataSource,
+    ref_id: &str,
+    expr: &str,
+    start: i64,
+    end: i64,
+) -> QueryResult {
+    let url = loki_query_url(&ds.url, expr, &start.to_string(), &end.to_string(), 1000);
+    let client = match client_of(ds, 30) {
+        Ok(client) => client,
+        Err(why) => return error_result(ref_id, &why),
+    };
 
     match client.get(&url).send().await {
         Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
             Ok(json) => parse_loki_response(ref_id, &json),
-            Err(e) => error_result(ref_id, &e.to_string()),
+            Err(e) => error_result(ref_id, &with_reason(e)),
         },
         Ok(resp) => error_result(ref_id, &format!("HTTP {}", resp.status())),
-        Err(e) => error_result(ref_id, &e.to_string()),
+        Err(e) => error_result(ref_id, &with_reason(e)),
     }
 }
 
@@ -390,26 +485,6 @@ fn parse_loki_response(ref_id: &str, json: &serde_json::Value) -> QueryResult {
     };
     QueryResult {
         frames: vec![frame],
-        status: 200,
-        error: None,
-        error_source: None,
-    }
-}
-
-fn empty_result(ref_id: &str) -> QueryResult {
-    QueryResult {
-        frames: vec![DataFrame {
-            schema: DataFrameSchema {
-                ref_id: ref_id.to_string(),
-                name: String::new(),
-                fields: vec![],
-                meta: None,
-            },
-            data: DataFrameData {
-                values: vec![],
-                entities: None,
-            },
-        }],
         status: 200,
         error: None,
         error_source: None,

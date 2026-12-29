@@ -6,7 +6,7 @@
 //! upstream: apache/kafka — streams/src/main/java/org/apache/kafka/streams/processor
 //! (Processor / ProcessorContext / StateStore / Punctuator)
 //!
-//! The high-level Streams DSL is already covered by `streams_api.rs`.
+//! There is no high-level Streams DSL yet.
 //! This module ports the **low-level Processor API**: a Topology of
 //! sources → processors → sinks, named state stores, and wall-clock /
 //! stream-time punctuation callbacks.

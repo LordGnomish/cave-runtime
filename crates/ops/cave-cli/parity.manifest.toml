@@ -9,7 +9,7 @@
 # signals this to /admin/compliance and gate-5 is exempted.
 
 [upstream]
-method = "ported"
+method = "own"
 org        = "LordGnomish"
 repo       = "cave-runtime"
 version    = "v0.1.0"
