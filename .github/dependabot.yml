@@ -1,0 +1,11 @@
+version: 2
+updates:
+  # It raises the actions, because it brings .github/workflows/actions.lock up to date in the same commit.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: ci
