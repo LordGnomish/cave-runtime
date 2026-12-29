@@ -31,7 +31,7 @@ A field without a value is `—`.
 | `cave-cilium` | 0.7667 | 0.7667 | — | cilium/cilium | v1.19.4 | 95e477fdcfd3 | 2026-06-07 |
 | `cave-cli` | 0.0000 | 0.0000 | — | LordGnomish/cave-runtime | v0.1.0 | v0.1.0 | 2026-05-19 |
 | `cave-cloud-controller-manager` | 1.0000 | 0.9565 | 1.0000 | kubernetes/kubernetes | v1.36.0 | ecf6decece6a | 2026-05-24 |
-| `cave-cluster` | 0.9239 | 0.8261 | 0.9239 | kubernetes-sigs/cluster-api | v1.6.0 | 14efefeb46db | 2026-12-24 |
+| `cave-cluster` | 0.8833 | 0.7333 | 0.8833 | kubernetes-sigs/cluster-api | v1.6.0 | 14efefeb46db | 2026-12-28 |
 | `cave-compliance` | 1.0000 | 0.6500 | 1.0000 | open-policy-agent/gatekeeper | v3.17.1 | e8d5d49a9df7 | 2026-05-29 |
 | `cave-container-scan` | 1.0000 | 0.7308 | 1.0000 | aquasecurity/trivy | v0.70.0 | 8a3177aedf7e | 2026-05-30 |
 | `cave-controller-manager` | 1.0000 | 1.0000 | 1.0000 | kubernetes/kubernetes | v1.36.0 | ecf6decece6a | 2026-05-28 |
@@ -61,7 +61,7 @@ A field without a value is `—`.
 | `cave-gateway` | 0.9667 | 0.7333 | 1.0000 | Kong/kong | 3.9.1 | b724fc7154de | 2026-05-24 |
 | `cave-gitleaks` | 1.0000 | 0.9000 | — | gitleaks/gitleaks | v8.29.1 | fb5d707e08fe | 2026-05-19 |
 | `cave-gitops-config` | 1.0000 | 0.4839 | 1.0000 | argoproj/argo-cd | v3.4.2 | 0dc6b1b57dd5 | 2026-05-29 |
-| `cave-ha` | 1.0000 | 0.8952 | 1.0000 | etcd-io/etcd | v3.7.5 | fa584c3d1850 | 2026-12-23 |
+| `cave-ha` | 1.0000 | 0.8514 | 1.0000 | etcd-io/etcd | v3.7.5 | fa584c3d1850 | 2026-12-28 |
 | `cave-hermes` | 0.9531 | 0.9531 | 1.0000 | NousResearch/hermes-agent | v2026.5.16 | a91a57fa5a13 | 2026-05-24 |
 | `cave-iceberg` | 1.0000 | 0.7083 | 1.0000 | apache/iceberg-rust | v0.9.1 | a78bd0dd0273 | 2026-05-30 |
 | `cave-identity` | 1.0000 | 0.7200 | — | spiffe/spire | v1.15.0 | b7db9650aa98 | 2026-05-24 |
@@ -107,7 +107,7 @@ A field without a value is `—`.
 | `cave-sandbox` | 1.0000 | 0.7458 | 1.0000 | google/gvisor | release-20260520.0 | d8751e5ab677 | 2026-05-24 |
 | `cave-sbom` | 1.0000 | 0.7778 | 1.0000 | DependencyTrack/dependency-track | v4.11.6 | — | 2026-05-28 |
 | `cave-scaffold` | 0.0000 | 0.0000 | — | backstage/backstage | v1.20.0 | d9a16db9d2be | 2026-05-12 |
-| `cave-scan` | 1.0000 | 0.9171 | 1.0000 | SonarSource/sonarqube | v10.4.1 | edc71bbf8706 | 2026-05-28 |
+| `cave-scan` | 1.0000 | 0.8476 | 1.0000 | SonarSource/sonarqube | v10.4.1 | edc71bbf8706 | 2026-12-28 |
 | `cave-scan-db` | 1.0000 | 0.7600 | 1.0000 | aquasecurity/trivy-db | v0.0.0-20260218021500-2034dd8a | 2034dd8a | 2026-05-28 |
 | `cave-scheduler` | 1.0000 | 0.7586 | 1.0000 | kubernetes/kubernetes | v1.36.0 | ecf6decece6a | 2026-05-24 |
 | `cave-search` | 1.0000 | 0.7880 | 1.0000 | manticoresoftware/manticoresearch | 25.8.2 | 295d1358c98d | 2026-05-29 |

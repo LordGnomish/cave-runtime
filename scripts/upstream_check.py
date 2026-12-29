@@ -58,7 +58,8 @@ FREE = re.compile(r"(Apache-2\.0|MIT|MIT-0|ISC|0BSD|BSD-[23]-Clause|MPL-2\.0|Pos
 # GitHub says NOASSERTION when a text has more than one licence in it.
 FREE_TEXT = re.compile(
     r"Apache License|Permission is hereby granted, free of charge|Mozilla Public License"
-    r"|GNU (AFFERO |LESSER )?GENERAL PUBLIC LICENSE|Redistribution and use in source and binary forms|PostgreSQL License",
+    r"|GNU (AFFERO |LESSER )?GENERAL PUBLIC LICENSE|Redistribution and use in source and binary forms|PostgreSQL License"
+    r"|Permission to use, copy, modify,?\s+and(/or)?\s+distribute this software",
     re.I,
 )
 OTHER_TEXT = re.compile(r"Business Source|Server Side Public|Elastic License|Functional Source|Commons Clause|Sustainable Use", re.I)
