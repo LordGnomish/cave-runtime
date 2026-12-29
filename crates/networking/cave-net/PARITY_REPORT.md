@@ -339,13 +339,13 @@ Bucket B is per-cloud SDK plumbing — neither is a single-sprint port.
 
 ---
 
-## Upstream-test parity — 26/31 ported (`tests/upstream_port.rs`)
+## Tests of the upstream
 
-`tests/upstream_port.rs` ports observable upstream Go tests one-for-one
-where the surface is in-scope. 5 of the 31 upstream tests are honestly
-recorded as `status="missing"` because they exercise BPF map fixtures or
-netlink syscalls (Bucket A + B above) — they cannot pass without the
-kernel toolchain. The remaining 26 (84%) run on every host.
+`tests/upstream_port.rs` has tests of ours for what some of Cilium's tests look
+at. This report said that 26 of 31 were ported one for one. It is not so: Cilium
+1.20.6 has no test or case of those names, but for `TestLocalIdentityCache`, of
+which two of ours each follow a part. The manifest names these two, and there is
+no ratio of two tests.
 
 ## Manifest invariants
 
