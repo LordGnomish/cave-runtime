@@ -95,6 +95,9 @@ jobs:
             --offline
             ${{ steps.changed.outputs.files }}
           fail: true
+          # A pull request may touch only files without a link. All files of
+          # main together have many, and to find none there is a mistake.
+          failIfEmpty: ${{ github.event_name != 'pull_request' }}
 
   addresses-outside:
     name: addresses outside

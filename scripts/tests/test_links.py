@@ -41,6 +41,9 @@ class Outside(unittest.TestCase):
         self.assertIn("\n          fail: true\n", job)
         self.assertIn("\n    if: github.event_name != 'schedule'\n", job)
 
+    def test_files_without_a_link_turn_a_pull_request_not_red_but_main(self):
+        self.assertIn("\n          failIfEmpty: ${{ github.event_name != 'pull_request' }}\n", self.jobs["lychee-links"])
+
     def test_addresses_of_others_are_for_the_clock_and_turn_nothing_red(self):
         job = self.jobs["addresses-outside"]
         self.assertRegex(self.events, r'\n  schedule:\n    - cron: "\d+ \d+ \* \* \d"\n')
