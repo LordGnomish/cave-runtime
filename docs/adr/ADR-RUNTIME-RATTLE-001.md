@@ -61,11 +61,16 @@ What it decides can, if it is first separated from what it says and hears.
    with its contract. The Rust that is built for every computer is made from that
    file by a script that leaves out what is only for the proof and changes
    nothing else, and a check compares the two. No foreign call is made
-   (ADR-RUNTIME-SANDBOX-NO-FFI-001).
-3. **The proof is a check like the others,** on x86-64, with a compiler that is
-   built from the sources of one commit. What the contract does not say is not
-   claimed. No text says that Cave Runtime is "verified"; it may say which
-   sentence is proved. A proof is not counted as parity.
+   (ADR-RUNTIME-SANDBOX-NO-FFI-001). Every proved function is `#[total]`, and a
+   promise that holds only under a condition does not become Rust. Contracts say
+   what must never happen. Each contract has a planted mistake that the prover
+   refuses. There is no `requires` on a function that others can call.
+3. **Compiling, testing and proving are three things.** Compiling and testing
+   do not prove a contract. A proof is a check of its own, on x86-64, with the
+   compiler from release `v0.2.0` of `rattle-tools/rattle-toolchain`. What the
+   contract does not say is not claimed. No text says that Cave Runtime is
+   "verified"; it may say which sentence is proved. A proof is not counted as
+   parity.
 4. **The rest goes over when Rattle can carry it.** All of these have to be
    true: it runs on arm64 Linux; upstream no longer says that it is not for
    production; there is TLS with a hybrid key exchange that others have looked
@@ -80,6 +85,10 @@ What it decides can, if it is first separated from what it says and hears.
 6. **What nothing starts is not moved.** A crate that no program uses is no
    candidate for a proof. Whether it stays at all is asked in a pull request of
    its own.
+
+## The order
+
+The first core here starts when the first core of cave-home is merged.
 
 ## Alternatives considered
 
@@ -102,19 +111,10 @@ What it decides can, if it is first separated from what it says and hears.
 
 ### Negative / accepted cost
 
-- One more job in CI, on amd64 only. Whether a runner of GitHub can build the
-  compiler is not known yet. Upstream needs four to six hours with 12 cores and
-  32 GiB of memory. A runner has 4 cores and 16 GB, and ends a job after six
-  hours.
+- One more job in CI, on amd64 only.
 - Whoever changes a core needs Rattle, and repairs its proof as well. Everything
   else builds without it, since the Rust is in the repository.
 - What is proved is what Rattle makes of a text, and what is shipped is what
   `rustc` makes of it. No proof says that the two are the same. And if the
   compiler has a mistake, a proof may say too much. The tests of the Rust code
   are there for both.
-
-### Open questions
-
-- Where the compiler comes from. cave-home and cave-runtime are independent of
-  each other, so neither can take it from the other one. A small repository only
-  for the compiler would serve both.
