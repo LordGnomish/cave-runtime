@@ -42,11 +42,12 @@ use crate::error::{ApiError, ApiResult};
 use crate::resources::Resource;
 use cave_kernel::eventbus::{EventBus, Subscription};
 use chrono::{DateTime, Duration, Utc};
+use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::RangeInclusive;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::OwnedMutexGuard;
 
 type ResourceKey = (String, String, String); // (kind, namespace, name)
@@ -89,6 +90,9 @@ const REACH_OF_A_LOG: u64 = 1 << 40;
 
 /// K8s-compatible resource store with watch support.
 pub struct ResourceStore {
+    /// Whoever waits for it has it after a moment, however often somebody else
+    /// takes it. That of the standard library does not promise that, and
+    /// parking_lot does it by itself only up to 0.12: 0.13 wants `unlock_fair`.
     state: RwLock<State>,
     watch_bus: EventBus<WatchEvent>,
     /// The version of the last change, for whoever writes a log.
@@ -308,14 +312,14 @@ impl ResourceStore {
         }
     }
 
-    // Nothing in this file can panic half-way through a change, so what a
-    // poisoned lock holds is whole.
+    // Nothing in this file can panic half-way through a change, so what the lock
+    // holds is whole, also after a panic.
     fn read(&self) -> RwLockReadGuard<'_, State> {
-        self.state.read().unwrap_or_else(PoisonError::into_inner)
+        self.state.read()
     }
 
     fn write(&self) -> RwLockWriteGuard<'_, State> {
-        self.state.write().unwrap_or_else(PoisonError::into_inner)
+        self.state.write()
     }
 
     /// Waits until nobody else is at work on this object. All services are one
