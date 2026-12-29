@@ -1079,6 +1079,10 @@ pub const TRACKED_PROJECTS: &[TrackedProject] = &[
     },
 ];
 
+/// The entries that no crate follows, as (crate, project): they are watched for
+/// news, and the parity manifest of the crate does not name them.
+pub const ONLY_WATCHED: &[(&str, &str)] = &[];
+
 #[cfg(test)]
 mod tests {
     use super::*;
