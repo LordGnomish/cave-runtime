@@ -51,6 +51,8 @@ class Workflow(unittest.TestCase):
         self.assertRegex(self.events, r'\n  schedule:\n    - cron: "\d+ \d+ \* \* \d"\n')
         self.assertIn("\n    if: github.ref == 'refs/heads/main' && contains('schedule workflow_dispatch', github.event_name)\n", job)
         self.assertIn("\n          fail: false\n", job)
+        self.assertIn("--scheme http --scheme https", job)  # a file of ours is no address of others
+        self.assertIn("\n    concurrency: addresses-outside\n", job)  # never two that write at once
         self.assertIn('run: scripts/outside_links.py addresses.md "${{ steps.lychee.outputs.exit_code }}"\n', job)
 
     def test_nothing_else_asks_them_or_writes_an_issue(self):
@@ -69,14 +71,14 @@ class Issue(unittest.TestCase):
 
         other = issue(3, "open", "Something else")
         for ended, issues, expected in (
-            ("2", [], ("new", "open")),
-            ("2", [other], ("new", "open")),
-            ("2", [other, issue(7, "open")], (7, "open")),
-            ("2", [issue(7, "closed")], (7, "open")),
-            ("2", [issue(9, "open"), issue(7, "closed")], (7, "open")),
-            ("0", [], None),
-            ("0", [other, issue(7, "closed")], None),
-            ("0", [issue(9, "open"), issue(7, "closed")], (9, "closed")),
+            ("2", [], [("new", "open")]),
+            ("2", [other], [("new", "open")]),
+            ("2", [other, issue(7, "open")], [(7, "open")]),
+            ("2", [issue(7, "closed")], [(7, "open")]),
+            ("2", [issue(9, "open"), issue(7, "closed"), issue(8, "closed")], [(7, "open"), (9, "closed")]),
+            ("0", [], []),
+            ("0", [other, issue(7, "closed")], []),
+            ("0", [issue(9, "open"), issue(7, "closed"), issue(8, "open")], [(8, "closed"), (9, "closed")]),
         ):
             with self.subTest(ended=ended, issues=issues):
                 self.assertEqual(outside_links.decide(ended, issues), expected)
