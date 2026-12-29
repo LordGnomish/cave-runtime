@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from NousResearch/hermes-agent, MIT: Copyright (c) 2025 Nous Research
 //! Self-registering tool registry.
 //!
 //! Ports `tools/registry.py`. Hermes maintains a global mutable registry

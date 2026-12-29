@@ -24,6 +24,7 @@
 #     covering LogQL + chunks + ingestion); no duplicate crate created.
 
 [upstream]
+method = "ported"
 org     = "grafana"
 repo    = "loki"
 version = "v3.4.0"

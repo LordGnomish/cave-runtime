@@ -6,6 +6,7 @@
 # and federated operations across registered clusters.
 
 [upstream]
+method = "reimplemented"
 org     = "kubernetes-sigs"
 repo    = "cluster-api"
 version = "v1.6.0"

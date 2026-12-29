@@ -37,6 +37,7 @@
 #     dashboard — all green pre-close.
 
 [upstream]
+method = "ported"
 org        = "kubernetes"
 repo       = "kubernetes"
 version    = "v1.36.0"

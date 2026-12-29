@@ -21,6 +21,7 @@
 # documented in PARITY_REPORT.md §7.
 
 [upstream]
+method = "own"
 org         = "LordGnomish"
 repo        = "cave-runtime"
 version     = "2026-05-21"

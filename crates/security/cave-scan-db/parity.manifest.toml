@@ -16,6 +16,7 @@
 # rule-engine for IaC misconfigs lives in `cave-policy` (rego).
 
 [upstream]
+method = "ported"
 org        = "aquasecurity"
 repo       = "trivy-db"
 version    = "v0.0.0-20260218021500-2034dd8a"

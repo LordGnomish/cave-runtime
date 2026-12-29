@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: keycloak/keycloak@v22.0.0 services/src/main/java/org/keycloak/federation/kerberos/impl/SPNEGOAuthenticator.java + libgssapi @ crates.io 0.7 (https://github.com/estokes/libgssapi) + RFC 4178/2743/2744
 
 //! libgssapi server-side wiring. The pure-Rust ASN.1 layer in

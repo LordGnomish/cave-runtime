@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from clastix/kamaji, Apache-2.0: Copyright Clastix Labs
 //! Cluster API integration — `internal/controllers/clusterapi`.
 //!
 //! Kamaji's CAPI bootstrap-provider shape: a TenantControlPlane participates

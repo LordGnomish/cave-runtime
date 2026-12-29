@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from spiffe/spire, Apache-2.0: Copyright The SPIFFE Project & Scytale, Inc
 // NOTICE: upstream is spiffe/spire (Apache-2.0). Type shapes line-ported from
 // proto/spire/types/{registrationentry,bundle,spiffeid,selector,x509svid,jwtsvid}.proto
 // and the Go structs in pkg/common/idutil + pkg/server/datastore.

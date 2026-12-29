@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from prometheus/prometheus, Apache-2.0: Copyright 2012-2015 The Prometheus Authors
 //! Alert annotation templating — Go `text/template` subset.
 //!
 //! upstream: prometheus/prometheus — pkg/template/template.go

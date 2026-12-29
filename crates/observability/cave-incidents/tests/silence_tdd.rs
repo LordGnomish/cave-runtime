@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from grafana/oncall, AGPL-3.0: Copyright the authors of grafana/oncall
 //! Strict-TDD RED test for the incident-group silence state machine and the
 //! computed status-precedence resolution.
 //!

@@ -230,6 +230,10 @@ pub fn init(
     println!("  bootstrap token (for worker joins):");
     println!("    {}", bootstrap_token);
     println!();
+    if let Some(warning) = only_for_trying_out(1 + manifest.peers.len()) {
+        println!("{warning}");
+        println!();
+    }
     println!("Next: cave-runtime --data-dir {} serve", data_dir.display());
     println!(
         "  └─ cave-etcd will listen on https://{}:2379",
@@ -384,6 +388,19 @@ fn create(
         serde_json::to_string_pretty(&manifest)?,
     )?;
     Ok((manifest, bootstrap_token))
+}
+
+/// What somebody has to know who makes a cluster of fewer than three nodes.
+fn only_for_trying_out(nodes: usize) -> Option<String> {
+    let what_is_lost = match nodes {
+        0 | 1 => "One node has the only copy of what etcd and the apiserver keep",
+        2 => "Two nodes take no change any more when one of them is away",
+        _ => return None,
+    };
+    Some(format!(
+        "This cluster is for trying out. {what_is_lost}. Three nodes go on without one of them: \
+         --bootstrap-strategy=multi and --peers name the others."
+    ))
 }
 
 /// Writes a file that only its owner reads, from the moment it exists.
@@ -1049,6 +1066,17 @@ pub fn destroy(data_dir: &Path, force: bool) -> Result<()> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn fewer_than_three_nodes_are_for_trying_out() {
+        for nodes in [1, 2] {
+            let said = only_for_trying_out(nodes).expect("a warning");
+            assert!(said.contains("for trying out"), "{said}");
+            assert!(said.contains("--peers"), "{said}");
+        }
+        assert_eq!(only_for_trying_out(3), None);
+        assert_eq!(only_for_trying_out(5), None);
+    }
 
     #[test]
     fn init_creates_expected_layout() {

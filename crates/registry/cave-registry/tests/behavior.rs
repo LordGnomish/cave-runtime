@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from distribution/distribution, Apache-2.0: Copyright the authors of distribution/distribution
 //! Behavioral integration tests for the `cave-registry` OCI registry data-plane.
 //!
 //! These port behaviors from upstream **distribution/distribution v3.1.1**

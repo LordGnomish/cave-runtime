@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from prometheus/alertmanager, Apache-2.0: Copyright 2013-2015 The Prometheus Authors
 //! Notification log (nflog) — pure in-memory core.
 //!
 //! Faithful line-port of the in-memory algorithm in upstream

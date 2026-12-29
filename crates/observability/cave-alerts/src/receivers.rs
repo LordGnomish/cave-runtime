@@ -129,9 +129,9 @@ fn render_slack(
     resolved: &[Alert],
 ) -> RenderedNotification {
     let title = if firing.is_empty() {
-        format!("✅ {} alerts resolved", resolved.len())
+        format!("{} alerts resolved", resolved.len())
     } else {
-        format!("🔥 {} alerts firing", firing.len())
+        format!("{} alerts firing", firing.len())
     };
 
     let mut blocks: Vec<Value> = vec![json!({

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from prometheus/prometheus, Apache-2.0: Copyright 2012-2015 The Prometheus Authors
+// Ported in part from etcd-io/etcd, Apache-2.0: Copyright The etcd Authors
 //! Generic append-only write-ahead log.
 //!
 //! Wire format per record: `[4-byte LE length][4-byte LE CRC32][N-byte JSON payload]`

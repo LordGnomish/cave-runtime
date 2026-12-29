@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from google/gvisor, Apache-2.0: Copyright The gVisor Authors
 // NOTICE: command surface adapted from google/gvisor (Apache-2.0).
 //
 // gVisor source: `runsc/cmd/*.go` (cmd/create.go, cmd/start.go, cmd/kill.go,

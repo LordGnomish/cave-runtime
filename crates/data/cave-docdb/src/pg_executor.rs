@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from FerretDB/FerretDB, Apache-2.0: Copyright 2021 FerretDB Inc.
 //! Real PostgreSQL [`SqlExecutor`] over `tokio-postgres`.
 //!
 //! This is the production end of the hybrid strategy: a [`SqlBackend`] driven

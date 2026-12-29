@@ -3,6 +3,7 @@
 # Pinned to the latest stable release at 2026-04-26 (released 2026-04-22).
 
 [upstream]
+method = "reimplemented"
 org        = "kubernetes"
 repo       = "kubernetes"
 version    = "v1.36.0"

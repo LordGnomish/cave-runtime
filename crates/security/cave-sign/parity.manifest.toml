@@ -36,6 +36,7 @@
 #   - Fuzz harness (deferred to workspace `cargo-fuzz` job)
 
 [upstream]
+method = "ported"
 org        = "sigstore"
 repo       = "cosign"
 version    = "v3.0.6"

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from pulp/pulp_python, GPL-2.0-or-later: Copyright © 2014 Pulp Project developers
 // Source: pulp/pulp_python@HEAD pulp_python/app/models.py
 //! pulp_python — Python Package Index (PyPI) content plugin.
 

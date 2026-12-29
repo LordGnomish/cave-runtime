@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from louislam/uptime-kuma, MIT: Copyright (c) 2021 Louis Lam
 //! Behavioral integration tests for cave-status.
 //!
 //! These port upstream louislam/uptime-kuma v1.23.0 status-page behaviors that

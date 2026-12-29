@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported in part from keycloak/keycloak, Apache-2.0: Copyright Red Hat, Inc. and/or its affiliates
 // Source: keycloak/keycloak@v22.0.0 saml-core/src/main/java/org/keycloak/saml/processing/api/saml/v1/sig/
 
 //! Sign a SAML 1.1 assertion using the same RSA-SHA256 path the SAML 2.0

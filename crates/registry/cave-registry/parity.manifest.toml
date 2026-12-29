@@ -12,6 +12,7 @@
 # mappings to be filled in pre-OSS-launch (see post-launch port plan).
 
 [upstream]
+method = "reimplemented"
 org     = "distribution"
 repo    = "distribution"
 version = "v3.1.1"

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from pulp/pulp_deb, GPL-2.0-or-later: Copyright © 2017 Pulp Project developers
 // Source: pulp/pulp_deb@HEAD pulp_deb/app/models/
 //! pulp_deb — Debian package content plugin.
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from prometheus/prometheus, Apache-2.0: Copyright 2012-2015 The Prometheus Authors
 //! Remote-read backend trait + in-memory backend.
 //!
 //! upstream: prometheus/prometheus — storage/remote (read path)

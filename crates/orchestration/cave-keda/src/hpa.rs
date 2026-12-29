@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Cave Runtime contributors
+// Ported in part from kedacore/keda, Apache-2.0: Copyright 2020 The KEDA Authors
 //! HPA generation — KEDA extends the Horizontal Pod Autoscaler by emitting an
 //! HPA object whose external metrics are fed by the ScaledObject's triggers.
 //! upstream: kedacore/keda v2.16.1
