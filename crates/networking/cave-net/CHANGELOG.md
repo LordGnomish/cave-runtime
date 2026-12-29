@@ -24,7 +24,7 @@ the runtime hits `v1.0`.
   ranges that its exceptions leave, and the flows of a pod that goes are
   forgotten on every node. A `conntrack` that fails keeps no pod from going.
   Where many pods go at once, only those that have flows are looked at, so new
-  policies do not wait for it.
+  policies wait less for it.
 - Trouble around the pod network: a disk without any room, a tunnel that cannot
   be made, a node with a new range, a second network on the node and a repair
   that fails are dealt with. Warnings are logged when they change.

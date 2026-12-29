@@ -20,14 +20,16 @@ use net::{Net, WAIT, run, talk, talk_udp};
 use serde_json::{Value, json};
 use std::io::ErrorKind;
 use std::net::UdpSocket;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 const SECOND: Duration = Duration::from_secs(1);
 const TABLE: &str = "table inet cave_services";
+/// The test that keeps half of the processor busy, for as long as it runs.
+const BUSY: &str = "no_new_connection_is_lost_in_thousands_of_changes";
 
 /// Runs the test on a node of its own, or says why not.
 fn on_a_node<F, Fut>(test: &str, pods: usize, body: F)
@@ -35,6 +37,13 @@ where
     F: FnOnce(Arc<Net>) -> Fut + Send + 'static,
     Fut: Future<Output = ()>,
 {
+    // The tests run side by side, and some of them allow a change one second. So
+    // the busy one waits for the others, and they wait for it.
+    static PROCESSOR: RwLock<()> = RwLock::new(());
+    let (_beside, _alone) = match test == BUSY {
+        true => (None, Some(PROCESSOR.write())),
+        false => (Some(PROCESSOR.read()), None),
+    };
     // What the program says is shown with a test that fails.
     let _ = tracing_subscriber::fmt()
         .with_max_level(tracing_subscriber::filter::LevelFilter::INFO)
@@ -682,9 +691,14 @@ fn no_new_connection_is_lost_in_thousands_of_changes() {
                 let line = |l: &str| l.trim().starts_with("meta") || l.trim().contains("goto");
                 let own = listed.lines().filter(|l| line(l));
                 let own = own.map(|l| format!("; add rule {CHAIN} {}", l.trim()));
+                // Whoever is in the set of an endpoint does not come to the map.
+                let sets = listed.split('@').skip(1).flat_map(|l| l.split(' ').next());
+                let sets = sets.map(|set| format!("; flush set inet cave_services {set}"));
                 // The same rules again are new ones for the kernel.
-                let change = format!("flush chain {CHAIN}{}\n", own.collect::<String>());
+                let change = own.chain(sets).collect::<String>();
+                let change = format!("flush chain {CHAIN}{change}\n");
                 assert!(change.contains("numgen random mod 2"), "{listed}");
+                assert_eq!(change.contains("flush set"), affinity == "ClientIP");
 
                 let stop = Arc::new(AtomicBool::new(false));
                 let mut clients = Vec::new();

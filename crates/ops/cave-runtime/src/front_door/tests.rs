@@ -279,10 +279,14 @@ async fn there_is_no_second_list_of_people() {
 const HERE: &str = "127.0.0.1:8080";
 
 fn token(key: &SigningKey, role: &str, tenant: Option<&str>) -> String {
+    token_with(key, &[role], tenant)
+}
+
+fn token_with(key: &SigningKey, roles: &[&str], tenant: Option<&str>) -> String {
     key.sign(&JwtClaims {
         sub: "somebody".into(),
         email: "somebody@example.com".into(),
-        roles: vec![role.into()],
+        roles: roles.iter().map(|role| role.to_string()).collect(),
         tenant_id: tenant.map(str::to_owned),
         exp: Utc::now().timestamp() as usize + 60,
     })
@@ -302,7 +306,10 @@ async fn echo(
     claims: Option<axum::Extension<JwtClaims>>,
     writer: Option<axum::Extension<Writer>>,
 ) -> Json<Value> {
-    let tenant = headers.get("x-scope-orgid").map(|v| v.to_str().unwrap());
+    // Each one that is left: a module may take the first or the last.
+    let tenant = headers.get_all("x-scope-orgid").iter();
+    let tenant: Vec<_> = tenant.map(|v| v.to_str().unwrap()).collect();
+    let tenant = (!tenant.is_empty()).then(|| tenant.join(", "));
     let who = claims.map(|axum::Extension(claims)| claims.sub);
     let writer = writer.map(|axum::Extension(Writer(writer))| writer);
     Json(json!({ "tenant": tenant, "who": who, "writer": writer }))
@@ -477,6 +484,37 @@ async fn the_logs_of_a_tenant_are_for_the_tenant() {
         send(&app, "POST", "/loki/api/v1/push", &[]).await.status(),
         401
     );
+}
+
+/// With a role for the whole platform and one in a tenant the one counts that lets
+/// somebody in.
+#[tokio::test]
+async fn whoever_reads_everywhere_and_writes_in_one_tenant_writes_in_that_one() {
+    let key = key();
+    let app = door(&key, "");
+    let (push, tail) = ("/loki/api/v1/push", "/loki/api/v1/tail");
+    let [developer, admin] = [["viewer", "tenant_developer"], ["viewer", "tenant_admin"]];
+    let everywhere = ["developer", "tenant_viewer"];
+    for (roles, method, path, named, expected) in [
+        (developer, "POST", push, &["other"][..], Some("acme")),
+        (admin, "POST", push, &["other"], Some("acme")),
+        (developer, "GET", tail, &["other"], Some("other")),
+        (everywhere, "POST", push, &["other"], Some("other")),
+        (developer, "POST", push, &["other", "third"], Some("acme")),
+        // Without a name it is the same tenant. To read there they name it.
+        (developer, "POST", push, &[], Some("acme")),
+        (developer, "GET", tail, &[], None),
+    ] {
+        let bearer = format!("Bearer {}", token_with(&key, &roles, Some("acme")));
+        let mut headers = vec![("authorization", bearer.as_str())];
+        headers.extend(named.iter().map(|name| ("x-scope-orgid", *name)));
+        let answer = send(&app, method, path, &headers).await;
+        assert_eq!(
+            json_of(answer).await["tenant"],
+            json!(expected),
+            "{roles:?} {path} {named:?}"
+        );
+    }
 }
 
 #[tokio::test]

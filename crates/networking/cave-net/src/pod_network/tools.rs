@@ -459,3 +459,75 @@ fn failure(program: &Path, args: &[&str], output: &Output, script: &str) -> Netw
     }
     NetworkError::Program { command, message }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::bridge::forget_flows_of;
+    use super::*;
+
+    /// What a `conntrack` that lists flows with `list` is asked to forget when
+    /// the pods 10.99.0.1 to 10.99.0.6 are gone.
+    fn forgotten(list: &str) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let [program, asked] = ["conntrack", "asked"].map(|name| dir.path().join(name));
+        let script = format!(
+            "#!/bin/sh\n[ $1 = -D ] || {{ {list}; exit; }}\necho \"$4 $5\" >> {}\n",
+            asked.display()
+        );
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true).mode(0o755);
+        let mut file = options.open(&program).unwrap();
+        file.write_all(script.as_bytes()).unwrap();
+        drop(file);
+        // A program that another test starts at this moment has the file open
+        // until it runs, and as long it cannot be run itself.
+        while let Err(error) = Command::new(&program).arg("-L").output() {
+            assert_eq!(error.kind(), std::io::ErrorKind::ExecutableFileBusy);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let tools = Tools {
+            ip: PathBuf::new(),
+            bridge: None,
+            nft: None,
+            conntrack: Some(program),
+            timeout: Duration::from_secs(10),
+            scripts: PathBuf::new(),
+            next_script: AtomicU64::new(0),
+            conntrack_trouble: Mutex::default(),
+        };
+        let gone: Vec<IpAddr> = (1..=6).map(|n| [10, 99, 0, n].into()).collect();
+        forget_flows_of(&tools, &gone);
+        let asked = std::fs::read_to_string(asked).unwrap_or_default();
+        asked.lines().map(String::from).collect()
+    }
+
+    /// A flow goes to a pod or comes from one, and all others go on.
+    #[test]
+    fn only_pods_with_flows_are_asked_about() {
+        let flow = |from: &str, to: &str| {
+            format!(
+                "echo 'udp 17 29 src={from} dst={to} sport=4000 dport=53 [UNREPLIED] src={to} \
+                 dst={from} sport=53 dport=4000 mark=0 use=1'"
+            )
+        };
+        let list = [
+            flow("10.77.0.11", "10.99.0.2"),
+            flow("10.99.0.5", "10.77.0.11"),
+            flow("10.77.0.11", "10.98.0.1"),
+        ];
+        assert_eq!(
+            forgotten(&list.join("; ")),
+            [
+                "--orig-src 10.99.0.2",
+                "--reply-src 10.99.0.2",
+                "--orig-src 10.99.0.5",
+                "--reply-src 10.99.0.5",
+            ]
+        );
+    }
+
+    #[test]
+    fn without_a_list_all_are_asked_about() {
+        assert_eq!(forgotten("exit 1").len(), 12);
+    }
+}
