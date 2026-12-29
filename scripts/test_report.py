@@ -26,6 +26,7 @@ from pathlib import Path
 
 RESULT = re.compile(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored")
 STATUS = r"(ok|FAILED|ignored(?:, .*)?)"
+LEFT_OUT = r"LEFT OUT (\S+): (.*)|pod_network: (.+): left out: (.*)"
 
 
 def is_test(name, test):
@@ -57,7 +58,10 @@ def read(path):
     has failed."""
     programs, again = {}, []
     program = waiting = None
-    for line in path.read_text(errors="replace").splitlines():
+    # Two tests write at the same time: what one says may stand right behind the
+    # result of another, in the same line.
+    text = re.sub(rf"(?<=.)(?={LEFT_OUT})", "\n", path.read_text(errors="replace"))
+    for line in text.splitlines():
         if found := re.match(r"\s+Running .*\((?:.*/)?((.+?)-[0-9a-f]{16})\)$", line):
             program, waiting = programs.setdefault(found[1], Program(found[2])), None
         elif found := re.match(r"\s+Doc-tests (\S+)$", line):
@@ -79,7 +83,7 @@ def read(path):
             waiting = None
         elif found := re.search(r"test (\S+) \.\.\. ", line):
             waiting = found[1]
-        if found := re.search(r"LEFT OUT (\S+): (.*)|pod_network: (.+): left out: (.*)", line):
+        if found := re.match(LEFT_OUT, line):
             reason = re.sub(r"test \S+ \.\.\. $", "", found[2] or found[4])
             program.left_out[found[1] or found[3]] = reason
     return programs, again
