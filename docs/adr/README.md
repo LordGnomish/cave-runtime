@@ -90,6 +90,7 @@ Accepted by the autopilot; see [ADR lifecycle](#adr-lifecycle).
 | [ADR-RUNTIME-METRICS-001](ADR-RUNTIME-METRICS-001.md) | One address for the numbers of the program |
 | [ADR-RUNTIME-TLS-PROVIDER-001](ADR-RUNTIME-TLS-PROVIDER-001.md) | One library for TLS, with a hybrid key exchange |
 | [ADR-RUNTIME-RATTLE-001](ADR-RUNTIME-RATTLE-001.md) | Decisions are proved in Rattle, one after the other |
+| [ADR-RUNTIME-RATTLE-002](ADR-RUNTIME-RATTLE-002.md) | The whole code becomes Rattle, crate by crate |
 
 ### Only the owner can write these
 
