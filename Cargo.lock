@@ -782,6 +782,7 @@ dependencies = [
  "jsonwebtoken",
  "k8s-openapi",
  "kube",
+ "parking_lot 0.12.5",
  "percent-encoding",
  "proptest",
  "reqwest",

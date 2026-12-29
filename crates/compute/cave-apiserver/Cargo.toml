@@ -36,6 +36,8 @@ cel-interpreter = "0.9"
 # YAML bodies and applied configurations, and the lines of a watch.
 serde_yaml = { workspace = true }
 futures = { workspace = true }
+# The lock of the store, which is fair to those who wait.
+parking_lot = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"
