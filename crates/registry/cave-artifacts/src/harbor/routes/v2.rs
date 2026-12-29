@@ -21,7 +21,7 @@ use std::{collections::HashMap, sync::Arc};
 use crate::harbor::{
     RegistryState, Writer,
     models::{
-        Catalog, ERR_BLOB_UNKNOWN, ERR_BLOB_UPLOAD_INVALID, ERR_BLOB_UPLOAD_UNKNOWN,
+        Catalog, ERR_BLOB_UNKNOWN, ERR_BLOB_UPLOAD_INVALID, ERR_BLOB_UPLOAD_UNKNOWN, ERR_DENIED,
         ERR_DIGEST_INVALID, ERR_MANIFEST_UNKNOWN, ERR_NAME_UNKNOWN, ERR_SIZE_INVALID,
         ERR_TOO_MANY_REQUESTS, ERR_UNSUPPORTED, ReferrersResponse, RegistryErrors, TagList, V2Op,
         classify_v2_path,
@@ -396,6 +396,7 @@ fn upload_error(error: &UploadError) -> Response {
         UploadError::Unknown => (StatusCode::NOT_FOUND, ERR_BLOB_UPLOAD_UNKNOWN),
         UploadError::TooLong(_) => (StatusCode::PAYLOAD_TOO_LARGE, ERR_SIZE_INVALID),
         UploadError::TooMuch(_) => (StatusCode::TOO_MANY_REQUESTS, ERR_TOO_MANY_REQUESTS),
+        UploadError::ProjectFull(_) => (StatusCode::FORBIDDEN, ERR_DENIED),
         UploadError::BrokenOff => (StatusCode::BAD_REQUEST, ERR_BLOB_UPLOAD_INVALID),
         UploadError::Digest => {
             let message = "digest mismatch — blob corrupted";

@@ -15,7 +15,7 @@ COMPANIES = re.compile(r"^(?!\s*Copyright ).*(?:\b(?:Amazon|AWS|Azure\w*|Google 
 WRITERS = (
     "crates/observability/cave-alerts/src/receivers.rs",
     "crates/observability/cave-dashboard/src/renderer.rs",
-    "crates/ops/cave-runbook/src/templates.rs",
+    "crates/ops/cave-runbook/src/library.rs",
     "crates/ops/cave-runtime-tracker/src/registry.rs",
     "crates/ops/cave-runtime-tracker/src/report.rs",
 )

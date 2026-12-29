@@ -9,22 +9,14 @@
 
 #[cfg(test)]
 mod cycle_1778764552_a2 {
-    use cave_permission::PermissionState;
+
     use cave_permission::catalog::{
         CATALOG_ENTITY_CREATE, CATALOG_ENTITY_DELETE, CATALOG_ENTITY_READ, CATALOG_ENTITY_REFRESH,
         CATALOG_ENTITY_UPDATE, CATALOG_LOCATION_CREATE, CATALOG_LOCATION_DELETE,
-        CATALOG_LOCATION_READ, catalog_entity_create_permission, catalog_entity_delete_permission,
-        catalog_entity_read_permission,
+        CATALOG_LOCATION_READ,
     };
-    use cave_permission::models::{
-        AuthorizeRequest, AuthorizeResponse, AuthorizeResult, EvaluatePermissionRequest,
-        EvaluatePermissionResponse, Permission, PermissionAction, PermissionAttributes,
-        PolicyDecision, ResourcePermission,
-    };
-    use cave_permission::policy::{
-        AllowAllPermissionPolicy, BackstagePrincipal, PermissionPolicy, PolicyQuery,
-    };
-    use std::sync::Arc;
+
+    use cave_permission::policy::{AllowAllPermissionPolicy, PermissionPolicy};
 
     // Helper to create a minimal PermissionState for testing
     // Note: PermissionState constructor is not explicitly listed in ALLOWED_SYMBOLS,
@@ -89,40 +81,6 @@ mod cycle_1778764552_a2 {
 
     #[test]
     #[ignore = "impl pending"]
-    fn test_permission_struct_exists() {
-        // Just verify the struct can be referenced, though we can't easily construct it without knowing its fields.
-        // We will use unimplemented! for actual construction if fields are unknown.
-        // However, we can check if it's a valid type in the context.
-        let _p: Option<Permission> = None;
-    }
-
-    #[test]
-    #[ignore = "impl pending"]
-    fn test_authorize_request_struct_exists() {
-        let _req: Option<AuthorizeRequest> = None;
-    }
-
-    #[test]
-    #[ignore = "impl pending"]
-    fn test_authorize_response_struct_exists() {
-        let _resp: Option<AuthorizeResponse> = None;
-    }
-
-    #[test]
-    #[ignore = "impl pending"]
-    fn test_authorize_result_enum_exists() {
-        // Verify enum variants if possible, or just type existence
-        let _res: Option<AuthorizeResult> = None;
-    }
-
-    #[test]
-    #[ignore = "impl pending"]
-    fn test_policy_decision_enum_exists() {
-        let _dec: Option<PolicyDecision> = None;
-    }
-
-    #[test]
-    #[ignore = "impl pending"]
     fn test_allow_all_policy_implements_trait() {
         // Verify that AllowAllPermissionPolicy implements PermissionPolicy
         let policy: AllowAllPermissionPolicy = AllowAllPermissionPolicy;
@@ -132,58 +90,8 @@ mod cycle_1778764552_a2 {
 
     #[test]
     #[ignore = "impl pending"]
-    fn test_backstage_principal_struct_exists() {
-        // Verify struct exists
-        let _principal: Option<BackstagePrincipal> = None;
-    }
-
-    #[test]
-    #[ignore = "impl pending"]
-    fn test_policy_query_struct_exists() {
-        let _query: Option<PolicyQuery> = None;
-    }
-
-    #[test]
-    #[ignore = "impl pending"]
-    fn test_resource_permission_struct_exists() {
-        let _res_perm: Option<ResourcePermission> = None;
-    }
-
-    #[test]
-    #[ignore = "impl pending"]
-    fn test_permission_attributes_struct_exists() {
-        let _attrs: Option<PermissionAttributes> = None;
-    }
-
-    #[test]
-    #[ignore = "impl pending"]
-    fn test_evaluate_permission_request_struct_exists() {
-        let _req: Option<EvaluatePermissionRequest> = None;
-    }
-
-    #[test]
-    #[ignore = "impl pending"]
-    fn test_evaluate_permission_response_struct_exists() {
-        let _resp: Option<EvaluatePermissionResponse> = None;
-    }
-
-    #[test]
-    #[ignore = "impl pending"]
-    fn test_permission_action_enum_exists() {
-        let _action: Option<PermissionAction> = None;
-    }
-
-    #[test]
-    #[ignore = "impl pending"]
     fn test_module_name_constant() {
         assert_eq!(cave_permission::MODULE_NAME, "permission");
-    }
-
-    #[test]
-    #[ignore = "impl pending"]
-    fn test_permission_state_type_exists() {
-        // Verify the type exists
-        let _state: Option<PermissionState> = None;
     }
 
     // Note: We cannot test `create_router` or `router` without a valid `PermissionState` instance.

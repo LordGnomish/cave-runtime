@@ -716,11 +716,12 @@ async fn ds_query(State(state): State<AppState>, Json(req): Json<DsQueryRequest>
         };
 
         // Check cache
-        let cache_key = crate::query::cache_key(ds_uid, "", &req.from, &req.to);
+        let cache_key =
+            crate::query::cache_key(ds_uid, &query.params.to_string(), &req.from, &req.to);
         let result = if let Some(cached) = state.query_cache.get(&cache_key) {
             cached
         } else {
-            let r = crate::datasource::execute_query(&ds, query).await;
+            let r = crate::datasource::execute_query(&ds, query, &req.from, &req.to).await;
             // Cache for 30s if TTL not specified
             if let Some(ttl_ms) = query.params.get("queryCachingTTL").and_then(|v| v.as_u64()) {
                 state.query_cache.put(

@@ -67,13 +67,13 @@ All 8 gates: **PASS**.
 |---|---|---|
 | `pkg/logql/syntax/{lex,parse,ast}.go` | `src/logql/{lexer,parser,ast,mod}.rs` | wire-faithful |
 | `pkg/logql/engine.go` | `src/logql/eval.rs` | semantic |
-| `pkg/distributor (push)` | `src/push.rs` + `src/routes.rs` | wire-faithful (JSON + protobuf+snappy) |
-| `pkg/ingester` | `src/ingestion.rs` | semantic (head flush, chunk roll) |
+| `pkg/distributor (push)` | `src/routes.rs` | wire-faithful (JSON + protobuf+snappy) |
+| `pkg/ingester` | `src/store.rs` + `src/chunk.rs` | semantic (head flush, chunk roll) |
 | `pkg/chunkenc (memchunk)` | `src/chunk.rs` | wire-faithful (gzip/snappy/lz4/zstd + snappy_raw) |
 | `pkg/storage/stores/series (label inverted index)` | `src/index.rs` + `src/store.rs` | semantic |
 | `pkg/util/multitenant + pkg/validation/limits` | `src/multitenant.rs` + `src/limits.rs` | semantic |
-| `pkg/querier (+ tail.go)` | `src/query.rs` + `src/tail.rs` | wire-faithful |
-| `pkg/ruler (alerting + recording)` | `src/alerting.rs` | semantic |
+| `pkg/querier (+ tail.go)` | `src/logql/` + `src/tail.rs` | wire-faithful |
+| `pkg/ruler (alerting + recording)` | — | not there |
 | `pkg/logproto (protobuf wire)` | `src/models.rs` | wire-faithful |
 | `clients/pkg/promtail (Loki push client) + vendor syslog` | `src/ingest/{loki_push,syslog,mod}.rs` | wire-faithful |
 | `clients/pkg/logentry (fluentd) + vendor otlp` | `src/ingest/{fluentd,otlp}.rs` | wire-faithful |

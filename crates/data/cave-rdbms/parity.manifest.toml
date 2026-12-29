@@ -148,10 +148,6 @@ upstream = "src/backend/executor/execExpr.c"
 local    = "src/executor/values.rs"
 
 [[files]]
-upstream = "src/backend/executor/spi.c"
-local    = "src/executor/dml.rs"
-
-[[files]]
 upstream = "src/backend/access/transam/xact.c"
 local    = "src/storage/transaction.rs"
 

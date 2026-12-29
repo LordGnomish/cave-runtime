@@ -175,7 +175,7 @@ cave-runtime/
 │   ├── cave-vulns/             DefectDojo parity
 │   ├── cave-hermes/            Hermes-agent parity (local LLM gateway)
 │   ├── cave-portal/            unified admin portal (two-persona, WCAG AA)
-│   ├── cave-cli/               cavectl — upstream-parity + cave-native verbs
+│   ├── cave-cli/               cavectl, the command line of the server
 │   └── ...                     full list: Cargo.toml `[workspace.members]`
 ├── docs/adr/                   architectural decisions (context + rationale)
 ├── docs/parity/                live parity-index.json + per-crate reports

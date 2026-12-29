@@ -21,13 +21,9 @@ url     = "https://github.com/kubernetes-sigs/cluster-api"
 # Reclassified out-of-scope upstream Cluster API v1.6.0 surface to [[skipped]]
 # per ADR-RUNTIME-PARITY-100-PCT-001 §5.
 #
-# Mapped: 44 items (76 until 2026-12-28 with 32 names of tests that Cluster API does
-# not have, and 83 until 2026-12-24; seven are unmapped now, each with its reason)
-#   18 [[files]]     — all local src/*.rs files confirmed present and non-stub
-#   18 [[functions]] — key controller / utility fns confirmed in src/provisioner.rs,
-#                      src/rbac.rs, src/kubeconfig.rs, src/addons.rs,
-#                      src/version.rs
-#    8 [[surfaces]]  — HTTP routes confirmed in src/routes.rs
+# Mapped: 31 items (76 until 2026-12-28 with 32 names of tests that Cluster API does
+# not have, and 83 until 2026-12-24; 20 are unmapped now, each with its reason)
+#   11 [[files]], 12 [[functions]], 8 [[surfaces]]
 #
 # Partial (1): portal_ui scaffold (status="scaffold", 75 LOC rendered pages)
 #
@@ -35,9 +31,8 @@ url     = "https://github.com/kubernetes-sigs/cluster-api"
 #   1. clusterctl CLI binary       → cli-replaced (cavectl cluster cmd)
 #   2. Provider infra plugins      → sub-component (AWS/Azure/GCP bootstrap providers
 #                                    are separate repos, handled by cave-infra bridge)
-#   3. ClusterClass topology engine→ parallel-track (cave-cluster upgrade.rs covers
-#                                    rolling-upgrade reconciliation; full ClusterClass
-#                                    topology rendering is a separate Phase 2 track)
+#   3. ClusterClass topology engine→ parallel-track (topology rendering is a separate
+#                                    Phase 2 track)
 #   4. MachineHealthCheck ctrl     → sub-component (delegated to cave-net health-probe
 #                                    sidecar per ADR-RUNTIME-STACK-001)
 #   5. ClusterCacheTracker         → architecturally-superseded (cave-net multicluster
@@ -48,16 +43,16 @@ url     = "https://github.com/kubernetes-sigs/cluster-api"
 #                                    cave-runtime responsibility, not per-crate)
 #   8. IPAM provider interface     → sub-component (delegated to cave-net IPAM module)
 #
-# fill_ratio = (44 + 1 + 8) / 60 = 0.8833
-# honest_ratio = 44 / 60 = 0.7333 (real port baseline, not inflated)
-mapped_count   = 44
+# fill_ratio = (31 + 1 + 8) / 60 = 0.6667
+# honest_ratio = 31 / 60 = 0.5167 (real port baseline, not inflated)
+mapped_count   = 31
 partial_count  = 1
 skipped_count  = 8
-unmapped_count = 7
+unmapped_count = 20
 total          = 60
-fill_ratio     = 0.8833 # (mapped + partial + skipped) / total = 53/60 — 8 upstream surface areas scope-cut per ADR-RUNTIME-PARITY-100-PCT-001 §5
-honest_ratio   = 0.7333
-adr_justified_ratio = 0.8833
+fill_ratio     = 0.6667   # (mapped + partial + skipped) / total = 40/60
+honest_ratio   = 0.5167   # mapped / total = 31/60
+adr_justified_ratio = 0.6667
 adr_justification   = "ADR-RUNTIME-PARITY-100-PCT-001, ADR-RUNTIME-STACK-001"
 parity_ratio_source = "manifest"
 last_audit  = "2026-12-28"
@@ -77,25 +72,25 @@ local    = "src/lib.rs"
 upstream = "api/v1beta1/cluster_types.go"
 local    = "src/cluster.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "api/v1beta1/machine_types.go"
-local    = "src/node.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[files]]
 upstream = "api/v1beta1/machinedeployment_types.go"
 local    = "src/nodepool.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "api/v1beta1/types.go"
-local    = "src/models.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[files]]
+[[unmapped]]
 upstream = "internal/controllers/cluster/cluster_controller.go"
-local    = "src/provisioner.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[files]]
+[[unmapped]]
 upstream = "internal/controllers/cluster/cluster_controller_phases.go"
-local    = "src/upgrade.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[unmapped]]
 upstream = "internal/webhooks/cluster.go"
@@ -121,25 +116,25 @@ reason   = "Backups and restores of etcd were not carried out; their records sai
 upstream = "internal/util/network/network.go"
 local    = "src/network.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "exp/runtime/topology/desiredstate.go"
-local    = "src/multi_cluster.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[files]]
 upstream = "internal/util/version/version.go"
 local    = "src/version.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "internal/runtime/k8sdistro.go"
-local    = "src/k8s_distro.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[files]]
 upstream = "exp/runtime/topology/tenant.go"
 local    = "src/tenant.rs"
 
-[[files]]
+[[unmapped]]
 upstream = "exp/runtime/topology/tenant_namespace.go"
-local    = "src/tenant_ns.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[files]]
 upstream = "internal/util/rbac/rbac.go"
@@ -151,35 +146,29 @@ local    = "src/error.rs"
 
 # ── Function mappings ────────────────────────────────────────────────────────
 
-[[functions]]
+[[unmapped]]
 upstream_name = "Reconcile"
-local_name    = "provision_cluster"
-file          = "src/provisioner.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "ReconcileDelete"
-local_name    = "delete_cluster"
-file          = "src/provisioner.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "ReconcileUpgrade"
-local_name    = "upgrade_cluster"
-file          = "src/provisioner.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "ScaleMachineDeployment"
-local_name    = "scale_node_pool"
-file          = "src/provisioner.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "RotateCredentials"
-local_name    = "rotate_credentials"
-file          = "src/provisioner.rs"
+reason = "the file was compiled by nobody and is gone"
 
-[[functions]]
+[[unmapped]]
 upstream_name = "ApplyClusterResourceSet"
-local_name    = "install_addons"
-file          = "src/provisioner.rs"
+reason = "the file was compiled by nobody and is gone"
 
 [[functions]]
 upstream_name = "DefaultBootstrap"
@@ -323,7 +312,7 @@ reason    = "sub-component — AWS/Azure/GCP/vSphere bootstrap providers live in
 
 [[skipped]]
 upstream  = "exp/topology/desiredstate_clusterclass.go"
-reason    = "parallel-track — ClusterClass topology rendering engine is Phase 2; current upgrade.rs covers rolling-upgrade reconciliation for the common case; ADR-RUNTIME-PARITY-100-PCT-001 §5"
+reason    = "parallel-track — ClusterClass topology rendering engine is Phase 2; ADR-RUNTIME-PARITY-100-PCT-001 §5"
 
 [[skipped]]
 upstream  = "internal/controllers/machinehealthcheck/**"

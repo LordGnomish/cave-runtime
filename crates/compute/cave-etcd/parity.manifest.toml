@@ -752,7 +752,7 @@ note         = "Compaction is operator-triggered; auto-compactor is a subset"
 
 [[mapped]]
 upstream_pkg = "client/v3/credentials/"
-local_files  = ["../cave-runtime/src/cluster_runtime.rs"]
+local_files  = ["../../ops/cave-runtime/src/cluster_runtime.rs"]
 note         = "TLS credential handling moved to cave-runtime cluster boot"
 
 # ─── Skipped (35) ────────────────────────────────────────────────────────────

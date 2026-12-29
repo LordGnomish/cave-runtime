@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! What a script sees when a command does not do what it was asked to: a
 //! message on standard error, nothing on standard output, and an exit code
-//! that is not 0. The codes are the ones `cavectl::watch` lists.
+//! that is not 0. The codes are the ones `cavectl::exit_code` lists.
 
 use httpmock::MockServer;
 use std::path::Path;

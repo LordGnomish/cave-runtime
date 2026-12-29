@@ -63,16 +63,9 @@ upstream = "src/lib/db/feature-toggle-store.ts"
 local    = "src/store.rs"
 
 [[files]]
-upstream = "src/lib/db/db-pool.ts"
-local    = "src/pool.rs"
-
-[[files]]
 upstream = "src/lib/openapi/index.ts"
 local    = "src/routes.rs"
 
-[[files]]
-upstream = "src/lib/routes/client-api/index.ts"
-local    = "src/unleash.rs"
 
 # ── Function mappings ────────────────────────────────────────────────────────
 
@@ -282,7 +275,7 @@ notes    = "features/environments/strategies/variants/segments/tags + tokens/met
 
 [[mapped]]
 upstream = "src/lib/routes/client-api/feature-toggle.ts (Unleash v2 wire)"
-local    = "src/unleash.rs UnleashFeaturesResponse/UnleashToggle/UnleashStrategy"
+local    = "src/routes.rs client_features"
 notes    = "Unleash v2 wire envelope serde for client/admin response compatibility"
 
 [[mapped]]

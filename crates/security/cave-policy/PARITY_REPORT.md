@@ -49,7 +49,6 @@ cave-policy/
 │   │   └── models.rs          ← api/kyverno/v1/*_types.go
 │   ├── admission/             ← K8s ValidatingWebhookConfiguration + MutatingWebhookConfiguration
 │   │   └── mod.rs             ← + Gatekeeper ConstraintTemplate/Constraint CRDs
-│   ├── engine/                ← legacy pre-Charter-v2 evaluator (kept for cave-runtime back-compat)
 │   ├── bundle.rs              ← plugins/bundle/plugin.go
 │   ├── decision_log.rs        ← plugins/logs/plugin.go
 │   ├── store.rs               ← storage/inmem/inmem.go

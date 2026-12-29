@@ -9,6 +9,11 @@ the runtime hits `v1.0`.
 
 - Three protocol files of etcd that nothing was built from are gone. Those of
   `cave-etcd` are the ones in use.
+- An upload in parts belongs to the bucket and the key that it was begun for.
+  At any other its id is `NoSuchUpload`.
+- An ACL is refused with `AccessControlListNotSupported`, as S3 does for a bucket
+  whose owner has everything, unless it is `private` or
+  `bucket-owner-full-control`. The policy of the bucket says who else may.
 - An object in one request, and a part of one, has up to 64 MiB, and every other
   body up to 2 MiB. For more the answer is 400 with `EntityTooLarge`. Longer
   objects come in parts, as the clients of S3 send them by themselves.

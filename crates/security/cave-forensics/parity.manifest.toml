@@ -362,11 +362,6 @@ kind          = "http"
 upstream_path = "/v1/policies"
 local_path    = "/api/forensics/policies"
 
-[[surfaces]]
-kind          = "cli"
-upstream_path = "tetra"
-local_path    = "cavectl forensics"
-
 [portal_ui]
 upstream_ui  = "Tetragon (CLI + Grafana panels)"
 upstream_url = "https://tetragon.io/"

@@ -344,34 +344,6 @@ copyright = "Copyright 2013-2015 The Prometheus Authors"
 license = "Apache-2.0"
 copyright = "Copyright 2012-2015 The Prometheus Authors"
 
-["pulp/pulp_ansible"]
-license = "GPL-2.0-or-later"
-copyright = "Copyright © 2019 Pulp Project developers"
-
-["pulp/pulp_container"]
-license = "GPL-2.0-or-later"
-copyright = "Copyright © 2019 Pulp Project developers"
-
-["pulp/pulp_deb"]
-license = "GPL-2.0-or-later"
-copyright = "Copyright © 2017 Pulp Project developers"
-
-["pulp/pulp_file"]
-license = "GPL-2.0-or-later"
-copyright = "Copyright © 2017 Pulp Project developers"
-
-["pulp/pulp_maven"]
-license = "GPL-2.0-or-later"
-copyright = "Copyright © 2019 Pulp Project developers"
-
-["pulp/pulp_python"]
-license = "GPL-2.0-or-later"
-copyright = "Copyright © 2014 Pulp Project developers"
-
-["pulp/pulp_rpm"]
-license = "GPL-2.0-or-later"
-copyright = "Copyright © 2014 Pulp Project developers"
-
 ["pulp/pulpcore"]
 license = "GPL-2.0-or-later"
 copyright = "Copyright © 2014 Pulp Project developers"

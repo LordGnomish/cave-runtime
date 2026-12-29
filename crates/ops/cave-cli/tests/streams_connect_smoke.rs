@@ -41,21 +41,12 @@ fn streams_connect_top_level_help_lists_subcommands() {
 }
 
 #[test]
-fn streams_connect_worker_help_lists_list_and_status() {
-    let out = run_help(&["streams", "connect", "worker"]);
-    assert!(out.status.success());
-    let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.contains("list"));
-    assert!(s.contains("status"));
-}
-
-#[test]
 fn streams_connect_connector_help_lists_lifecycle_subcommands() {
     let out = run_help(&["streams", "connect", "connector"]);
     assert!(out.status.success());
     let s = String::from_utf8_lossy(&out.stdout);
     for sub in &[
-        "list", "get", "offsets", "create", "delete", "pause", "resume", "restart",
+        "list", "get", "create", "delete", "pause", "resume", "restart",
     ] {
         assert!(s.contains(sub), "missing connector subcommand {sub}");
     }
