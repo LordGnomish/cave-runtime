@@ -2,7 +2,7 @@
 // Copyright 2026 Cave Runtime contributors
 //! The CNI plugins of an operator.
 //!
-//! Follows containernetworking/cni SPEC.md 1.1.0 (Apache-2.0, tag v1.3.0):
+//! Follows containernetworking/cni SPEC.md 1.1.0 (Apache-2.0, tag v1.3.1):
 //! network configuration lists, the ADD and DEL commands, capabilities and
 //! results. CHECK, STATUS and GC are not called.
 

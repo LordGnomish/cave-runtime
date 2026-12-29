@@ -9,10 +9,12 @@
 //!   ID, and two tenants can have the same one.
 //! • Primary store: `HashMap<TraceKey, TraceRecord>` — full spans + columnar projection.
 //! • Secondary indexes:
+//! ```text
 //!     service_index   : service_name → BTreeSet<TraceKey>
 //!     operation_index : (service, operation) → BTreeSet<TraceKey>
 //!     tag_index       : (key, value) → BTreeSet<TraceKey>
 //!     time_index      : BTreeMap<start_ns, TraceKey>  — ordered, supports range scans
+//! ```
 //! • Bloom filter on TraceId for fast "not found" rejection.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

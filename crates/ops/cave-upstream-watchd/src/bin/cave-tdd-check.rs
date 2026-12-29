@@ -62,12 +62,17 @@ struct Args {
     )]
     tests_pass: bool,
 
+    /// The crates whose tests have run, with spaces between them, for the
+    /// report. An empty list says that there was nothing to test.
+    #[arg(long, value_name = "crates")]
+    tested: Option<String>,
+
     /// Emit JSON report to stdout instead of human text.
     #[arg(long)]
     json: bool,
 
-    /// Also scan for `todo!()` / `unimplemented!()` / `unreachable!()`
-    /// stubs in impl files touched by the branch. A non-zero count fails
+    /// Also scan for `todo!()` / `unimplemented!()` stubs
+    /// in impl files touched by the branch. A non-zero count fails
     /// the gate even when TDD compliance is otherwise green.
     #[arg(long)]
     check_stubs: bool,
@@ -83,6 +88,7 @@ struct Args {
 struct Report<'a> {
     pass: bool,
     tests_pass: bool,
+    tested: Option<Vec<&'a str>>,
     stub_count: usize,
     stubs: Vec<StubJson<'a>>,
     tdd: TddJson<'a>,
@@ -139,6 +145,7 @@ fn main() -> ExitCode {
     let stub_count = stubs.len();
 
     let pass = tdd.is_pass() && stub_count == 0;
+    let tested: Option<Vec<&str>> = args.tested.as_ref().map(|t| t.split_whitespace().collect());
 
     if args.json {
         let commits: Vec<CommitJson> = tdd
@@ -155,6 +162,7 @@ fn main() -> ExitCode {
         let report = Report {
             pass,
             tests_pass: tdd.green_proof,
+            tested,
             stub_count,
             stubs: stubs
                 .iter()
@@ -177,6 +185,11 @@ fn main() -> ExitCode {
     } else {
         eprintln!("Charter v2 TDD gate — {}..{}", args.base, args.branch);
         eprintln!("  {}", tdd.summary());
+        match tested.as_deref() {
+            Some([]) => eprintln!("  no crate changed, so no test has run"),
+            Some(crates) => eprintln!("  tests of {}", crates.join(", ")),
+            None => {}
+        }
         if args.check_stubs {
             eprintln!(
                 "  stubs in changed impl files: {}{}",

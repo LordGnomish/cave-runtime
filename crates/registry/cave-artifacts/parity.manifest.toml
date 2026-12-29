@@ -21,7 +21,7 @@ name       = "Pulp (pulpcore)"
 license    = "GPL-2.0"
 language   = "Python"
 url        = "https://github.com/pulp/pulpcore"
-source_sha = { pulpcore = "3.49.0", harbor = "v2.10.0", nexus = "release-3.69.0-02" }
+source_sha = "d555b04604053a77c9a2f180067859964589d297"
 
 # ── Secondary upstreams ──────────────────────────────────────────────────────
 
@@ -29,12 +29,14 @@ source_sha = { pulpcore = "3.49.0", harbor = "v2.10.0", nexus = "release-3.69.0-
 org     = "goharbor"
 repo    = "harbor"
 version = "v2.10.0"
+source_sha = "6abb4eab2db1de0e94ecb5cb0f48d444b03e5d06"
 purpose = "Container registry sub-module — see parity-harbor.manifest.toml"
 
 [[secondary_upstreams]]
 org     = "sonatype"
 repo    = "nexus-public"
 version = "release-3.69.0-02"
+source_sha = "6068a1a042d404b1e08f54aa0994961aacb611d4"
 purpose = "Universal binary repository sub-module — see parity-nexus.manifest.toml"
 
 [parity]

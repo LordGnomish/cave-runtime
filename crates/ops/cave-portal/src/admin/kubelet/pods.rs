@@ -6,7 +6,7 @@
 
 use super::KubeletViewError;
 use crate::admin::permission::{Permission, RequestCtx};
-use crate::admin::render::{escape, table};
+use crate::admin::render::{escape, table_of_the_cluster};
 use crate::admin::state::{AdminState, KubeletPod, scope};
 
 pub fn list_pods(
@@ -127,7 +127,12 @@ pub fn render_section(state: &AdminState, ctx: &RequestCtx) -> Result<String, Ku
         failed = summary.failed,
         hot = summary.restart_hot,
         thresh = RESTART_HOT_THRESHOLD,
-        tbl = table(&["node", "pod", "status", "restarts", ""], &rows),
+        tbl = table_of_the_cluster(
+            state,
+            "pods",
+            &["node", "pod", "status", "restarts", ""],
+            &rows
+        ),
     ))
 }
 

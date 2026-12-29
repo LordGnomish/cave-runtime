@@ -45,7 +45,8 @@ fn settings(key: &SigningKey, origins: &str) -> Settings {
 async fn all_routes() -> BTreeSet<(String, String)> {
     let key = key();
     let (folder, settings) = (std::env::temp_dir(), settings(&key, ""));
-    let app = crate::modules(None, &folder, settings, &Parts::new()).await;
+    let local = crate::Local::default();
+    let app = crate::modules(None, &folder, settings, &Parts::new(), &local).await;
     routes(&app.unwrap())
 }
 
@@ -189,7 +190,8 @@ async fn every_line_of_the_table_is_about_a_route() {
 async fn a_page_for_a_tenant_opens_for_its_administrator() {
     let key = key();
     let folder = TempDir::new().unwrap();
-    let app = crate::modules(None, folder.path(), settings(&key, ""), &Parts::new()).await;
+    let (settings, local) = (settings(&key, ""), crate::Local::default());
+    let app = crate::modules(None, folder.path(), settings, &Parts::new(), &local).await;
     let app = app.unwrap();
     let bearer = format!("Bearer {}", token(&key, "tenant_admin", Some("acme")));
     let headers = [("authorization", bearer.as_str())];
@@ -277,10 +279,14 @@ async fn there_is_no_second_list_of_people() {
 const HERE: &str = "127.0.0.1:8080";
 
 fn token(key: &SigningKey, role: &str, tenant: Option<&str>) -> String {
+    token_with(key, &[role], tenant)
+}
+
+fn token_with(key: &SigningKey, roles: &[&str], tenant: Option<&str>) -> String {
     key.sign(&JwtClaims {
         sub: "somebody".into(),
         email: "somebody@example.com".into(),
-        roles: vec![role.into()],
+        roles: roles.iter().map(|role| role.to_string()).collect(),
         tenant_id: tenant.map(str::to_owned),
         exp: Utc::now().timestamp() as usize + 60,
     })
@@ -290,8 +296,8 @@ fn token(key: &SigningKey, role: &str, tenant: Option<&str>) -> String {
 /// The cookie of a browser that is signed in with `token`.
 fn cookie_of(key: &SigningKey, token: &str) -> String {
     let now = Utc::now().timestamp();
-    let sealed = Cookies::new(key).seal("cave_session", token, now);
-    format!("cave_session={sealed}")
+    let sealed = Cookies::new(key).seal("__Host-cave_session", token, now);
+    format!("__Host-cave_session={sealed}")
 }
 
 /// Says what it got.
@@ -300,7 +306,10 @@ async fn echo(
     claims: Option<axum::Extension<JwtClaims>>,
     writer: Option<axum::Extension<Writer>>,
 ) -> Json<Value> {
-    let tenant = headers.get("x-scope-orgid").map(|v| v.to_str().unwrap());
+    // Each one that is left: a module may take the first or the last.
+    let tenant = headers.get_all("x-scope-orgid").iter();
+    let tenant: Vec<_> = tenant.map(|v| v.to_str().unwrap()).collect();
+    let tenant = (!tenant.is_empty()).then(|| tenant.join(", "));
     let who = claims.map(|axum::Extension(claims)| claims.sub);
     let writer = writer.map(|axum::Extension(Writer(writer))| writer);
     Json(json!({ "tenant": tenant, "who": who, "writer": writer }))
@@ -402,7 +411,7 @@ async fn a_token_comes_in_a_header_a_password_or_a_cookie() {
         assert_eq!(json_of(answer).await["who"], "somebody", "{name}");
     }
     // A cookie with a token that is not encrypted is none.
-    let bare = format!("cave_session={token}");
+    let bare = format!("__Host-cave_session={token}");
     let answer = send(&app, "GET", "/api/tracker/issues", &[("cookie", &bare)]).await;
     assert_eq!(answer.status(), 401);
     let wrong = [("authorization", "Bearer something")];
@@ -475,6 +484,37 @@ async fn the_logs_of_a_tenant_are_for_the_tenant() {
         send(&app, "POST", "/loki/api/v1/push", &[]).await.status(),
         401
     );
+}
+
+/// With a role for the whole platform and one in a tenant the one counts that lets
+/// somebody in.
+#[tokio::test]
+async fn whoever_reads_everywhere_and_writes_in_one_tenant_writes_in_that_one() {
+    let key = key();
+    let app = door(&key, "");
+    let (push, tail) = ("/loki/api/v1/push", "/loki/api/v1/tail");
+    let [developer, admin] = [["viewer", "tenant_developer"], ["viewer", "tenant_admin"]];
+    let everywhere = ["developer", "tenant_viewer"];
+    for (roles, method, path, named, expected) in [
+        (developer, "POST", push, &["other"][..], Some("acme")),
+        (admin, "POST", push, &["other"], Some("acme")),
+        (developer, "GET", tail, &["other"], Some("other")),
+        (everywhere, "POST", push, &["other"], Some("other")),
+        (developer, "POST", push, &["other", "third"], Some("acme")),
+        // Without a name it is the same tenant. To read there they name it.
+        (developer, "POST", push, &[], Some("acme")),
+        (developer, "GET", tail, &[], None),
+    ] {
+        let bearer = format!("Bearer {}", token_with(&key, &roles, Some("acme")));
+        let mut headers = vec![("authorization", bearer.as_str())];
+        headers.extend(named.iter().map(|name| ("x-scope-orgid", *name)));
+        let answer = send(&app, method, path, &headers).await;
+        assert_eq!(
+            json_of(answer).await["tenant"],
+            json!(expected),
+            "{roles:?} {path} {named:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -678,6 +718,44 @@ async fn a_webhook_that_cannot_be_good_is_refused_before_its_body() {
         assert_eq!(answer.status().as_u16(), expected, "{name} {value}");
         assert_eq!(read.load(Ordering::Relaxed), reads, "{name} {value}");
     }
+}
+
+/// Each body can have 25 MB, so there is an end to how many are read at once.
+#[tokio::test]
+async fn webhooks_that_are_read_at_once_have_a_limit() {
+    use futures::StreamExt;
+    let app = door(&key(), "");
+    let ask = |body: Body| {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/deploy/webhook")
+            .header("host", HERE)
+            .header("x-hub-signature-256", WEBHOOK_SIGNATURE)
+            .body(body);
+        app.clone().oneshot(request.unwrap())
+    };
+    let (sent, waits) = tokio::sync::watch::channel(false);
+    let slow = || {
+        let mut waits = waits.clone();
+        let rest = async move {
+            waits.wait_for(|sent| *sent).await.unwrap();
+            Ok::<_, std::io::Error>(&WEBHOOK_BODY[1..])
+        };
+        let first = futures::stream::iter([Ok(&WEBHOOK_BODY[..1])]);
+        Body::from_stream(first.chain(futures::stream::once(rest)))
+    };
+    let mut open: Vec<_> = (0..64).map(|_| Box::pin(ask(slow()))).collect();
+    for one in &mut open {
+        assert!(futures::poll!(one).is_pending());
+    }
+    let one_more = ask(WEBHOOK_BODY.into()).await.unwrap();
+    assert_eq!(one_more.status(), 503);
+    assert!(!header(&one_more, "retry-after").is_empty());
+    sent.send(true).unwrap();
+    for one in open {
+        assert_eq!(one.await.unwrap().status(), 200);
+    }
+    assert_eq!(ask(WEBHOOK_BODY.into()).await.unwrap().status(), 200);
 }
 
 // ── The registry ────────────────────────────────────────────────────────────

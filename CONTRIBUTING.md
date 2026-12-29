@@ -6,9 +6,9 @@ but the rules are simple, machine-checkable, and the same for everyone.
 
 ## TL;DR
 
-1. Read three ADRs: [CHARTER-001](docs/adr/ADR-CHARTER-001.md),
-   [GOLDEN-001](docs/adr/ADR-GOLDEN-001-upstream-parity.md),
-   [GOLDEN-003](docs/adr/ADR-GOLDEN-003-no-backcompat-pqc.md).
+1. Read the [eight gates](README.md#charter-v2-8-gates-per-crate) and the
+   decisions in [docs/adr/](docs/adr/README.md). The records CHARTER-001,
+   GOLDEN-001 and GOLDEN-003, which some texts name, are not in the repository.
 2. Pick an upstream feature. Find the upstream test for it. Port that
    test as `[RED]`. See it fail.
 3. Implement until it passes. Commit as `[GREEN]`.
@@ -101,7 +101,10 @@ the ADR is merged:
 5. RED → GREEN as above.
 6. Regenerate `docs/parity/parity-index.json` via
    `python3 scripts/build-parity-index.py`.
-7. Update [NOTICE](NOTICE) with the new upstream attribution if needed.
+7. A project that no crate has followed yet goes into
+   `packaging/upstreams.toml` with its licence and copyright. Then run
+   `python3 scripts/attribution.py`, which writes the lists in
+   [NOTICE](NOTICE) and `docs/upstream-attribution.md`.
 
 ### Signing in to a server you have built
 
@@ -118,17 +121,36 @@ CAVE_DEV_MODE=true cargo run -p cave-runtime --features developer-mode
 cargo test -p cave-runtime --features developer-mode   # with its tests
 ```
 
-## Pull-Request checklist
+### A branch that goes on after its merge
 
-A pull request opens as a draft. A draft runs the quick checks: the form, both
-versions of Rust that have to build it, Clippy, every test of the workspace with
-the current Rust, the documentation and the licences.
+`main` gets a pull request as one commit, so the branch and `main` have the same
+work with different commits. Take the content of `main` as it is and keep the
+history of the branch; an ordinary push is enough then, and the TDD gate judges
+only what comes after:
+
+```bash
+git fetch origin
+git checkout --detach origin/main
+git merge -s ours origin/<branch>
+git checkout -B <branch>
+```
+
+## Drafts
+
+Open a pull request as a draft while you work on it. A draft runs the quick
+checks: the form, both versions of Rust that have to build it, Clippy, every
+test of the workspace with the current Rust, the documentation and the licences.
 
 What takes long waits until the pull request is marked as ready for review: the
 tests with the oldest Rust that is supported, real containers and networks, the
-quickstart with three nodes, the image and the programs of a release. They run on
-`main` as well, and nothing goes into `main` before them. Pull requests that are
-checked together, on a branch that has all of them, need that branch to be ready.
+quickstart and three nodes, the image and the programs of a release. From then
+on they run with every push. Wait for them before the merge: GitHub shows a job
+that a draft leaves out as skipped, and counts that as passed. They run on
+`main` as well, except for the programs of a release, which nothing builds again
+before the tag. Pull requests that are checked together, on a branch that has
+all of them, need that branch to be ready.
+
+## Pull-Request checklist
 
 The PR template will surface this automatically. Manual version:
 

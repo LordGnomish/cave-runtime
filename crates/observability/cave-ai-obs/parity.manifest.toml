@@ -20,7 +20,7 @@ name       = "Langfuse"
 license    = "MIT"
 language   = "TypeScript"
 url        = "https://github.com/langfuse/langfuse"
-source_sha = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+source_sha = "d37e676ea61abc623a38ffe9c76d73de7aac14d0"
 
 [parity]
 # 2026-05-29 honest close — implemented real trace/span/gen/score/session/prompt/analytics;

@@ -558,7 +558,13 @@ fn copy_entry(
         }
     }
     let time = TimeSpec::new(meta.mtime() as _, meta.mtime_nsec() as _);
-    utimensat(None, to, &time, &time, UtimensatFlags::NoFollowSymlink)?;
+    utimensat(
+        nix::fcntl::AT_FDCWD,
+        to,
+        &time,
+        &time,
+        UtimensatFlags::NoFollowSymlink,
+    )?;
     Ok(())
 }
 
@@ -758,7 +764,13 @@ fn set_time(path: &Path, seconds: u64) -> std::io::Result<()> {
     use nix::sys::stat::{utimensat, UtimensatFlags};
     use nix::sys::time::{TimeSpec, TimeValLike};
     let time = TimeSpec::seconds(i64::try_from(seconds).unwrap_or(0));
-    utimensat(None, path, &time, &time, UtimensatFlags::NoFollowSymlink)?;
+    utimensat(
+        nix::fcntl::AT_FDCWD,
+        path,
+        &time,
+        &time,
+        UtimensatFlags::NoFollowSymlink,
+    )?;
     Ok(())
 }
 

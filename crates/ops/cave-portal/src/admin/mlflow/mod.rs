@@ -24,7 +24,7 @@ pub use types::{
 };
 
 use crate::admin::permission::{Permission, RequestCtx};
-use crate::admin::render::{escape, page_shell_full};
+use crate::admin::render::{escape, not_connected, page_shell_full};
 use crate::admin::state::AdminState;
 
 pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, MlflowViewError> {
@@ -36,13 +36,25 @@ pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, MlflowView
         .into_iter()
         .filter(|d| d.status == "READY")
         .count();
-    let body = format!(
+    let figures = format!(
         r#"<section class="grid grid-cols-4 gap-3 mb-4">
   <div class="bg-white rounded shadow p-3"><div class="text-xs text-gray-500">experiments</div><div class="text-2xl font-bold">{ec}</div></div>
   <div class="bg-white rounded shadow p-3"><div class="text-xs text-gray-500">runs</div><div class="text-2xl font-bold">{rc}</div></div>
   <div class="bg-white rounded shadow p-3"><div class="text-xs text-gray-500">models</div><div class="text-2xl font-bold">{mc}</div></div>
   <div class="bg-white rounded shadow p-3"><div class="text-xs text-gray-500">deployed</div><div class="text-2xl font-bold">{dc}</div></div>
-</section>
+</section>"#,
+        ec = exp.len(),
+        rc = runs_total,
+        mc = models_total,
+        dc = deployed,
+    );
+    // Nobody has counted in a server, so a zero would be made up.
+    let figures = match state.is_seeded() {
+        true => figures,
+        false => not_connected("How many experiments, runs and models there are"),
+    };
+    let body = format!(
+        r#"{figures}
 <nav class="flex gap-4 mb-3 text-sm">
   <a class="text-blue-700 underline" href="/admin/mlflow/experiments?tenant_id={tid}">experiments</a>
   <a class="text-blue-700 underline" href="/admin/mlflow/runs?tenant_id={tid}">runs</a>
@@ -50,10 +62,6 @@ pub fn render(state: &AdminState, ctx: &RequestCtx) -> Result<String, MlflowView
   <a class="text-blue-700 underline" href="/admin/mlflow/registered-models?tenant_id={tid}">registered models</a>
   <a class="text-blue-700 underline" href="/admin/mlflow/deployments?tenant_id={tid}">deployments</a>
 </nav>"#,
-        ec = exp.len(),
-        rc = runs_total,
-        mc = models_total,
-        dc = deployed,
         tid = escape(ctx.tenant.as_str()),
     );
     Ok(page_shell_full(

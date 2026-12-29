@@ -5,8 +5,9 @@
 //! KEP-2008 wires the existing CRIU tooling into the CRI as
 //! `RuntimeService.CheckpointContainer`. cave-cri owns the plumbing:
 //!
-//! - Build the CRIU command line (`criu dump --tree <pid> --images-dir
-//!   <dir> --shell-job --tcp-established …`) with the right flags for
+//! - Build the CRIU command line
+//!   (`criu dump --tree <pid> --images-dir <dir> --shell-job --tcp-established …`)
+//!   with the right flags for
 //!   the requested options.
 //! - Lay out the on-disk image directory under
 //!   `<root>/checkpoints/<container_id>/{dump.log,…}`.

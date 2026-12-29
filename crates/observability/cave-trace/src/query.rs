@@ -102,7 +102,7 @@ impl QueryEngine {
 
     // ── Error rate analysis ────────────────────────────────────────────────
 
-    /// Returns (service, operation) → error_rate in [0,1] for the given window.
+    /// Returns (service, operation) → error_rate in \[0,1\] for the given window.
     pub async fn error_rates(
         &self,
         start_ns: Option<u64>,

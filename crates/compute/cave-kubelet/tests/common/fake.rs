@@ -213,6 +213,13 @@ impl Fake {
         }
     }
 
+    /// Nothing can be started in the sandboxes any more. What runs goes on.
+    pub fn lose_sandboxes(&self) {
+        for sandbox in self.inner().sandboxes.values_mut() {
+            sandbox.ready = false;
+        }
+    }
+
     /// The computer is started again: nothing runs and no sandbox is good.
     pub fn restart_computer(&self) {
         let ids: Vec<Uuid> = self.inner().containers.keys().copied().collect();
@@ -382,7 +389,13 @@ impl Runtime for Fake {
     }
 
     async fn remove_cgroup(&self, path: &str) -> Result<(), String> {
-        self.inner().cgroups.remove(path);
+        let mut inner = self.inner();
+        // One that was made has a process already.
+        let ended = |seen: &Seen| matches!(seen.phase, SeenPhase::Ended { .. });
+        if !inner.containers.values().all(ended) {
+            return Err("there are processes in it".into());
+        }
+        inner.cgroups.remove(path);
         Ok(())
     }
 

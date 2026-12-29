@@ -2,7 +2,7 @@
 
 Pinned upstream:
 
-* **apache/iceberg-rust @ v0.9.1** — `source_sha = 96cde57d94635613ab1d79b5b9a63b09a1a1ef1c`
+* **apache/iceberg-rust @ v0.9.1** — `source_sha = a78bd0dd02734bf53bec7d47624a5adb4409f1d3`
 
 Audit completed: **2026-05-19** · Charter v2 8-gate close-out
 
@@ -37,7 +37,7 @@ This document is the honest companion to `parity.manifest.toml`.
 |---|---|---|---|
 | 1 | TDD-strict (RED → GREEN → REFACTOR) | ✅ | RED commit lands 5/9 failing; GREEN commit fills source_sha + manifest counts + parity-index + MVP modules → 9/9 pass |
 | 2 | SPDX AGPL coverage 100 % | ✅ | `tests/parity_self_audit::assertion_6_agpl_spdx_header_coverage` (16/16) |
-| 3 | `source_sha` upstream pin | ✅ | `[upstream] source_sha = "96cde57d94635613ab1d79b5b9a63b09a1a1ef1c"` (iceberg-rust v0.9.1) |
+| 3 | `source_sha` upstream pin | ✅ | `[upstream] source_sha = "a78bd0dd02734bf53bec7d47624a5adb4409f1d3"` (iceberg-rust v0.9.1) |
 | 4 | No stubs in src/ | ✅ | `tests/parity_self_audit::assertion_7_no_stub_macros_in_src` — 0 offenders |
 | 5 | No back-compat | ✅ | crate revived from deprecation-alias state without compat shim; deprecation reason removed from manifest |
 | 6 | Latest upstream pinned | ✅ | apache/iceberg-rust v0.9.1 = latest stable per `gh api repos/apache/iceberg-rust/releases/latest` on 2026-05-19 |

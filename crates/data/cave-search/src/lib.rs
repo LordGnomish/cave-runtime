@@ -3,7 +3,7 @@
 //! cave-search: full-text + semantic search engine.
 //!
 //! upstream: manticoresoftware/manticoresearch v25.8.2
-//!   https://github.com/manticoresoftware/manticoresearch
+//!   <https://github.com/manticoresoftware/manticoresearch>
 
 pub mod analyzer;
 pub mod embeddings;

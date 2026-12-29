@@ -5,20 +5,23 @@ to the other pods of the node, to the node and out to the internet, and ports
 of the node that lead to the pod. This page says what a node needs, what works
 and what does not work yet.
 
-The kubelet does not call the module yet. The rest of `cave-net` (what
+`cave-runtime --run-pods` gives every pod its network with it
+([One computer](runbook/06-one-computer.md)), and tells it of policies and other
+nodes. The rest of `cave-net` (what
 `/api/net/policies` and `/api/net/services` store, flows, the Cilium port) is a
 model in memory and changes nothing on the node.
 
 ## What a node needs
 
 - Linux 5.2 or later with bridges, veth pairs and nftables with NAT, both for
-  routed packets (`inet`) and for bridged frames (`bridge`). Tested on 6.8 and
-  6.18.
+  routed packets (`inet`) and for bridged frames (`bridge`). Tested on 6.8,
+  6.18 and 7.4.
 - The programs `ip` and `bridge` (package `iproute2`) and `nft` (package
   `nftables`). With CNI plugins only `ip` is needed, and what the plugins need.
-- Tested with `nft` 1.0.9. An earlier form of the rules was loaded with 0.9.8,
-  1.0.2, 1.0.6, 1.1.3 and 1.1.7 as well. `nft` 0.9.8 ends with a crash when a
-  policy names a port, so take a later one where there are policies.
+- Tested with `nft` 1.0.9 and 1.1.7, `conntrack` 1.4.8 and 1.4.9, and the CNI
+  plugins 1.10.0. An earlier form of the rules was loaded with `nft` 1.0.2,
+  1.0.6 and 1.1.3 as well. `nft` 0.9.8 ends with a crash when a policy names a
+  port, so take a later one where there are policies.
 - `conntrack` (package `conntrack`) makes the node forget the flows of a pod
   that goes, and lead the clients of a mapped UDP port to the pod that has it
   now. A node starts without the program, and pods come and go also when it
@@ -232,6 +235,9 @@ are to reach services of the node.
 
 ## CNI plugins
 
+`cave-runtime --run-pods` does not look for them: its pods are always on the
+bridge. This is for a program that leaves `cni_conf_dir` as it is.
+
 When there is configuration in `/etc/cni/net.d`, new pods get their network from
 the [CNI](https://github.com/containernetworking/cni) plugins it names, in
 `/opt/cni/bin`, and there is no bridge of ours.
@@ -283,7 +289,8 @@ before it cleans up.
   fails with what `ip` says (`Exchange full`).
 - **Encryption between nodes.** WireGuard would give it.
 - **Finding out what the cluster looks like.** Somebody has to tell the nodes,
-  pods and policies; there is no watch of the API server here.
+  pods and policies, as `cave-runtime` does; there is no watch of the API server
+  in the module.
 - **Services.** No cluster addresses and no node ports of services; no DNS.
 - **Mapped ports on `localhost`.** From the node, use one of its addresses. A
   mapping that asks for a loopback address is refused.

@@ -530,6 +530,103 @@ async fn an_owner_in_the_foreground_waits_for_what_belongs_to_it() {
     assert!(!server.exists(&format!("{MAPS}/owner")).await);
 }
 
+/// The garbage collector of Kubernetes looks at the owners that an object no
+/// longer names (`processGraphChanges` in graph_builder.go).
+#[tokio::test]
+async fn an_owner_in_the_foreground_goes_when_nothing_names_it_any_more() {
+    let server = Server::start().await;
+    let options = json!({ "propagationPolicy": "Foreground" });
+    // By a patch, by an update, and with the finalizer in the same request.
+    for (n, how) in ["PATCH", "PUT", "both"].into_iter().enumerate() {
+        let name = format!("owner-{n}");
+        let owner = server.create(MAPS, map(&name, Value::Null)).await;
+        let waits = json!({ "finalizers": ["example.com/wait"] });
+        for below in ["first", "last"] {
+            server
+                .create(MAPS, owned(below, &owner, waits.clone()))
+                .await;
+        }
+        let owner = format!("{MAPS}/{name}");
+        server.send("DELETE", &owner, options.clone()).await;
+        for below in ["first", "last"] {
+            assert!(server.exists(&owner).await, "{how}: {below} names it");
+            let path = format!("{MAPS}/{below}");
+            let (code, answer) = match how {
+                "PUT" => {
+                    let (_, mut there) = server.send("GET", &path, Value::Null).await;
+                    there["metadata"]["ownerReferences"] = json!([]);
+                    server.send("PUT", &path, there).await
+                }
+                "PATCH" => {
+                    let none = json!({ "metadata": { "ownerReferences": null } });
+                    server.send("PATCH", &path, none).await
+                }
+                _ => {
+                    let none = json!({ "ownerReferences": null, "finalizers": null });
+                    server
+                        .send("PATCH", &path, json!({ "metadata": none }))
+                        .await
+                }
+            };
+            assert_eq!(code, 200, "{answer}");
+            assert_eq!(server.exists(&path).await, how != "both", "{how}");
+        }
+        assert!(!server.exists(&owner).await, "{how}: nothing names it");
+        let done = json!({ "metadata": { "finalizers": null } });
+        for below in ["first", "last"].iter().filter(|_| how != "both") {
+            let path = format!("{MAPS}/{below}");
+            server.send("PATCH", &path, done.clone()).await;
+            assert!(!server.exists(&path).await);
+        }
+    }
+}
+
+/// An owner waits in the foreground only for what belongs to it. Kubernetes takes
+/// the finalizer away as well (`deletionFinalizersForGarbageCollection` in
+/// `registry/generic/registry/store.go` of k8s.io/apiserver).
+#[tokio::test]
+async fn an_owner_does_not_wait_for_nothing() {
+    let server = Server::start().await;
+    let path = |name: &str| format!("{MAPS}/{name}");
+    let delete = |name: &str, policy: &str| {
+        let options = json!({ "propagationPolicy": policy });
+        let (server, path) = (&server, path(name));
+        async move { server.send("DELETE", &path, options).await }
+    };
+    // What belongs to it is let go after all.
+    let owner = server.create(MAPS, map("owner", Value::Null)).await;
+    let waits = json!({ "finalizers": ["example.com/wait"] });
+    server.create(MAPS, owned("below", &owner, waits)).await;
+    delete("owner", "Foreground").await;
+    assert!(server.exists(&path("owner")).await);
+    let (code, _) = delete("owner", "Orphan").await;
+    assert_eq!(code, 200);
+    assert!(!server.exists(&path("owner")).await);
+    let (_, below) = server.send("GET", &path("below"), Value::Null).await;
+    assert_eq!(below["metadata"].get("ownerReferences"), None, "{below}");
+
+    // It was made with the finalizer, and nothing belongs to it. That is so for
+    // one that goes because of another one, too.
+    let of_its_own = json!({ "finalizers": ["foregroundDeletion"] });
+    for policy in ["Background", "Foreground", "Orphan"] {
+        let mut alone = map("alone", Value::Null);
+        alone["metadata"]["finalizers"] = of_its_own["finalizers"].clone();
+        server.create(MAPS, alone).await;
+        delete("alone", policy).await;
+        assert!(!server.exists(&path("alone")).await, "{policy}");
+    }
+    for policy in ["Background", "Foreground"] {
+        let top = server.create(MAPS, map("top", Value::Null)).await;
+        server
+            .create(MAPS, owned("under", &top, of_its_own.clone()))
+            .await;
+        delete("top", policy).await;
+        for name in ["under", "top"] {
+            assert!(!server.exists(&path(name)).await, "{policy}: {name}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_namespace_takes_everything_in_it_along() {
     let server = Server::start().await;
@@ -772,4 +869,26 @@ async fn the_namespaces_are_not_deleted_all_at_once() {
     };
     assert!(!verbs("namespaces").contains(&json!("deletecollection")));
     assert!(verbs("pods").contains(&json!("deletecollection")));
+}
+
+/// What is not on the disk is not there any more when the power goes.
+#[tokio::test]
+async fn a_watch_hears_of_a_change_when_it_is_kept() {
+    let server = Server::start().await;
+    let start = server.store.version();
+    server.store.has_a_log(start);
+    let path = format!("{MAPS}?watch=true&resourceVersion={start}");
+    let mut lines = server.watch(&path).await;
+    server.create(MAPS, map("one", Value::Null)).await;
+    let first = server.store.version();
+    server.create(MAPS, map("two", Value::Null)).await;
+    let soon = tokio::time::timeout(Duration::from_millis(200), lines.next());
+    assert!(soon.await.is_err(), "nothing is kept yet");
+
+    server.store.is_kept_up_to(first);
+    assert_eq!(lines.short().await, "ADDED one");
+    let soon = tokio::time::timeout(Duration::from_millis(200), lines.next());
+    assert!(soon.await.is_err(), "the second one is not kept yet");
+    server.store.is_kept_up_to(server.store.version());
+    assert_eq!(lines.short().await, "ADDED two");
 }

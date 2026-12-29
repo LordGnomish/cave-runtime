@@ -6,6 +6,7 @@
 org     = "microsoft"
 repo    = "presidio"
 version = "v2.2.0"
+source_sha = "d6770e8f965ef5bdedcd1e5aeecea0c9ffada174"
 name    = "Microsoft Presidio"
 license = "MIT"
 language= "Python"
@@ -41,4 +42,3 @@ source_root = "src"
 infra_only = true
 ratio       = 0.0        # honest: 0.0 means upstream parity NOT yet measured
 last_audit  = "2026-05-12"
-

@@ -13,6 +13,7 @@
 org     = "smallstep"
 repo    = "certificates"
 version = "v0.30.2"
+source_sha = "6e8ec61405239cf3f37b2bbf260a587b7d2e4e31"
 name    = "step-ca"
 license = "Apache-2.0"
 language= "Go"
@@ -26,4 +27,3 @@ source_root = "src"
 infra_only = true
 ratio       = 0.0        # honest: 0.0 means upstream parity NOT yet measured
 last_audit  = "2026-05-12"
-
