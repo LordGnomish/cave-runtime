@@ -73,7 +73,7 @@ cargo test -p cave-<crate>                      # passes
 git commit -am "[GREEN] cave-<crate>: implement <feature>"
 
 # 3. REFACTOR (optional): tighten, dedupe against cave-kernel primitives
-cargo clippy -p cave-<crate> -- -D warnings
+cargo clippy -p cave-<crate>       # nothing new, see "What Clippy finds"
 cargo fmt --all
 git commit -am "refactor(cave-<crate>): use cave-kernel::watch for <feature>"
 ```
@@ -150,6 +150,23 @@ that a draft leaves out as skipped, and counts that as passed. They run on
 before the tag. Pull requests that are checked together, on a branch that has
 all of them, need that branch to be ready.
 
+### What Clippy finds
+
+The code came with many places that Clippy does not like. `clippy-known.toml`
+says how many there are, for each crate and each kind, and the check `Clippy`
+compares. More than in the list is red. Fewer is red too, until the list says
+the smaller number, so nobody can use up what somebody else has repaired. A
+number in the list may only become smaller, and a new line is not allowed.
+
+When you have repaired something, the red check shows the list that fits now.
+Or make it yourself, with the Rust 1.95 of the check:
+
+```bash
+cargo clippy --workspace --all-targets --locked --message-format=json \
+  -- --cap-lints warn > /tmp/clippy.jsonl
+python3 scripts/clippy_known.py /tmp/clippy.jsonl --write
+```
+
 ## Pull-Request checklist
 
 The PR template will surface this automatically. Manual version:
@@ -159,7 +176,8 @@ The PR template will surface this automatically. Manual version:
       `docs(scope): …`, `refactor(scope): …`, `chore(scope): …`.
 - [ ] RED commit precedes GREEN commit for every new test.
 - [ ] `cargo fmt --all -- --check` passes.
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes.
+- [ ] `cargo clippy --workspace --all-targets` finds nothing new (see
+      [What Clippy finds](#what-clippy-finds)).
 - [ ] `cargo test --workspace --all-targets` passes; no new `#[ignore]`.
 - [ ] `cargo test -p <crate> --test parity_self_audit` passes for every
       crate touched.

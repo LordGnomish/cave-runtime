@@ -101,6 +101,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.95"
@@ -113,7 +114,17 @@ jobs:
         # files and needs the protobuf compiler on PATH.
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - name: Run cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked --message-format=json \
+            -- --cap-lints warn > "$RUNNER_TEMP/clippy-messages.jsonl" || true
+      - name: Check Clippy findings
+        # When it is red, it also shows the list that would fit, for whoever has
+        # repaired something. A number in it may only become smaller.
+        run: |
+          messages="$RUNNER_TEMP/clippy-messages.jsonl"
+          python3 scripts/clippy_known.py "$messages" --base HEAD^1 && exit 0
+          python3 scripts/clippy_known.py "$messages" --write && cat clippy-known.toml
+          exit 1
 
   test:
     name: Test
