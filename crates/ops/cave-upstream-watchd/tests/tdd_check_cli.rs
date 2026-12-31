@@ -116,8 +116,8 @@ fn workflow(name: &str) -> String {
 }
 
 /// Runs the script of a step of the CI job in `repo` as GitHub does, with a
-/// `cargo` that only says what it is asked for.
-fn run_step(repo: &Path, step: &str, base: &str) -> Output {
+/// `cargo` that only says what it is asked for, and ends as `cargo_ends` says.
+fn run_step(repo: &Path, step: &str, base: &str, cargo_ends: u8) -> Output {
     let text = workflow("parity-tdd.yml");
     let (_, step) = text.split_once(&format!("- name: {step}\n")).unwrap();
     let (_, script) = step.split_once("run: |\n").unwrap();
@@ -139,7 +139,7 @@ fn run_step(repo: &Path, step: &str, base: &str) -> Output {
         .args([
             "-e",
             "-c",
-            &format!("cargo() {{ echo cargo \"$@\"; }}\n{script}"),
+            &format!("cargo() {{ echo cargo \"$@\"; return {cargo_ends}; }}\n{script}"),
         ])
         .output()
         .unwrap()
@@ -150,7 +150,7 @@ fn the_ci_job_shows_its_report_when_it_refuses() {
     let step = "Run cave-tdd-check (soft mode)";
     let code_first = branch_with(&["crates/ops/cave-foo/src/lib.rs"]);
     for (repo, code) in [(&good_branch(), 0), (&code_first, 1)] {
-        let done = run_step(repo.path(), step, "main");
+        let done = run_step(repo.path(), step, "main", 0);
         assert_eq!(done.status.code(), Some(code), "{done:?}");
         assert_eq!(report(&done)["pass"], code == 0, "{done:?}");
         assert_eq!(report(&done)["tested"], serde_json::json!(["a", "b"]));
@@ -163,24 +163,26 @@ fn the_ci_job_tests_the_crates_that_change() {
     let repo = good_branch();
     let handed_on = || std::fs::read_to_string(repo.path().join(".git/output")).unwrap();
     // The crate has no manifest yet, so there is nothing to test.
-    let done = run_step(repo.path(), step, "main");
+    let done = run_step(repo.path(), step, "main", 1);
     assert!(done.status.success(), "{done:?}");
-    assert_eq!(handed_on(), "crates=\n");
+    assert_eq!(handed_on(), "crates=\npassed=true\n");
     std::fs::write(
         repo.path().join("crates/ops/cave-foo/Cargo.toml"),
         "name = \"foo\"\n",
     )
     .unwrap();
-    let done = run_step(repo.path(), step, "main");
-    let said = String::from_utf8_lossy(&done.stdout);
-    assert!(done.status.success(), "{done:?}");
-    assert!(
-        said.ends_with("cargo test --locked --no-fail-fast -p=foo\n"),
-        "{said}"
-    );
-    assert!(handed_on().ends_with("\ncrates=foo\n"), "{}", handed_on());
+    // A test that fails is handed on, so that the report of the gate has it.
+    for (cargo_ends, passed) in [(0, true), (101, false)] {
+        let done = run_step(repo.path(), step, "main", cargo_ends);
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success(), "{done:?}");
+        let asked = format!("cargo test --locked --no-fail-fast -p=foo\npassed={passed}\n");
+        assert!(said.ends_with(&asked), "{said}");
+        let end = format!("\ncrates=foo\npassed={passed}\n");
+        assert!(handed_on().ends_with(&end), "{}", handed_on());
+    }
     // Nothing to compare with is a failure, and not a change of no crate.
-    let done = run_step(repo.path(), step, "not-there");
+    let done = run_step(repo.path(), step, "not-there", 0);
     assert!(!done.status.success(), "{done:?}");
 }
 
@@ -248,7 +250,7 @@ fn a_stub_is_named() {
 /// the result of the tests that it has run.
 fn calls_of_the_ci_job(tests_pass: &str) -> Vec<Vec<String>> {
     let text = workflow("parity-tdd.yml");
-    assert!(text.contains("TESTS_PASS: ${{ steps.tests.outcome == 'success' }}"));
+    assert!(text.contains("TESTS_PASS: ${{ steps.tests.outputs.passed }}"));
     assert!(text.contains("TESTED: ${{ steps.tests.outputs.crates }}"));
     let joined = text.replace("\\\n", " ");
     joined

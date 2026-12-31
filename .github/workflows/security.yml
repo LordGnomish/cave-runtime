@@ -34,6 +34,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
@@ -46,6 +48,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # cargo-audit is built here, and a new version of it may need the current
       # stable Rust. ci.yml has the oldest that is supported.
       - uses: dtolnay/rust-toolchain@stable
@@ -63,9 +67,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      security-events: write
+      security-events: write # Trivy puts what it finds on the page for code scanning
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Run Trivy filesystem scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:

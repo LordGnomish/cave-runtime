@@ -48,7 +48,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build (${{ matrix.target }})
+    name: Build
     # A draft waits: see CONTRIBUTING.md.
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ${{ matrix.runner }}
@@ -67,6 +67,8 @@ jobs:
             runner: macos-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: A release is built from a tag
         if: github.event_name != 'pull_request'
         run: test "$GITHUB_REF_TYPE" = tag
@@ -124,8 +126,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      id-token: write
-      attestations: write
+      id-token: write # GitHub signs who built the archives, from what, and where, so no key lies anywhere
+      attestations: write # the signed origin is kept at GitHub, where everybody can check it
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -142,9 +144,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write
+      contents: write # the draft of the release
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           path: dist

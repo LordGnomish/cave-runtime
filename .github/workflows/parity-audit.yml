@@ -13,7 +13,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   regen-parity-index:
@@ -21,6 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -85,12 +86,15 @@ jobs:
 
       - name: Summary
         if: always()
+        env:
+          STALE: ${{ steps.drift.outputs.stale_count }}
+          SELF_GRADED: ${{ steps.drift.outputs.self_graded_count }}
         run: |
           {
             echo "## Parity audit — $(date -u +%F)"
             echo ""
-            echo "- Stale crates (last_audit > 30d): **${{ steps.drift.outputs.stale_count }}**"
-            echo "- Self-graded fill_ratios: **${{ steps.drift.outputs.self_graded_count }}**"
+            echo "- Stale crates (last_audit > 30d): **$STALE**"
+            echo "- Self-graded fill_ratios: **$SELF_GRADED**"
             echo ""
             echo "Charter v2 gate 8 requires every crate to be measured from"
             echo "its manifest (parity_ratio_source = \"manifest\") and re-audited"

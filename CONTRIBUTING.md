@@ -137,12 +137,12 @@ git checkout -B <branch>
 
 ## Drafts
 
-Open a pull request as a draft while you work on it. A draft runs the quick
-checks: the form, both versions of Rust that have to build it, Clippy, every
-test of the workspace with the current Rust, the documentation and the licences.
+Open a pull request as a draft while you work on it. A draft runs nearly
+everything: the form, both versions of Rust that have to build it, Clippy, every
+test of the workspace with both of them, real containers and networks, the
+documentation and the licences.
 
-What takes long waits until the pull request is marked as ready for review: the
-tests with the oldest Rust that is supported, real containers and networks, the
+Three more wait until the pull request is marked as ready for review: the
 quickstart and three nodes, the image and the programs of a release. From then
 on they run with every push. Wait for them before the merge: GitHub shows a job
 that a draft leaves out as skipped, and counts that as passed. They run on
@@ -169,6 +169,9 @@ The PR template will surface this automatically. Manual version:
 - [ ] `PARITY_REPORT.md` updated where Charter gate state changed.
 - [ ] 4-track delta: backend + portal + cavectl + observability, all four
       in the same PR (or `infra_only = true` documented in the manifest).
+- [ ] After a change of a `uses:` line in a workflow: `gh actions-lock
+      --no-narrow` was run, and the new `.github/workflows/actions.lock` is in
+      the same commit.
 - [ ] DCO sign-off on every commit (`git commit -s`).
 - [ ] If the PR is LLM-assisted, include a `Co-Authored-By: <model>`
       trailer.

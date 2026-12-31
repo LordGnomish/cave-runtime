@@ -12,11 +12,9 @@ from test_crate_dirs import REPO
 #: Only a draft is without them: not `main`, a tag, a run by hand or by the clock.
 WAITS = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
 LONG = {
-    ("ci.yml", "Test"),
-    ("image.yml", "Image (${{ matrix.arch }})"),
-    ("release.yml", "Build (${{ matrix.target }})"),
+    ("image.yml", "Image"),
+    ("release.yml", "Build"),
     ("smoke.yml", "Quickstart and three nodes"),
-    ("tests.yml", "Real containers and networks"),
 }
 
 
