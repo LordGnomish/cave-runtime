@@ -2,7 +2,7 @@ name: Charter v2 — TDD-strict gate
 
 on:
   pull_request:
-    branches: [ main, develop ]
+    branches: [main]
 
 permissions:
   contents: read
@@ -23,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           # Need full history so `main..HEAD` works.
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
@@ -54,7 +55,6 @@ jobs:
       - name: Tests of the crates that the pull request changes
         # The gate below says what came of them, and is red when one failed.
         id: tests
-        continue-on-error: true
         env:
           BASE: ${{ steps.base.outputs.base }}
         run: |
@@ -66,18 +66,21 @@ jobs:
             crates+=("$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$folder/Cargo.toml" | head -1)")
           done
           echo "crates=${crates[*]}" | tee -a "$GITHUB_OUTPUT"
-          [ ${#crates[@]} -eq 0 ] || cargo test --locked --no-fail-fast "${crates[@]/#/-p=}"
+          passed=true
+          [ ${#crates[@]} -eq 0 ] || cargo test --locked --no-fail-fast "${crates[@]/#/-p=}" || passed=false
+          echo "passed=$passed" | tee -a "$GITHUB_OUTPUT"
 
       - name: Run cave-tdd-check (soft mode)
         # `--soft` keeps parity_ratio_delta out of the verdict so the gate
         # is driven by stub_count + TDD compliance + tests_pass. The
         # parity-index job below contributes its own signal.
         env:
-          TESTS_PASS: ${{ steps.tests.outcome == 'success' }}
+          BASE: ${{ steps.base.outputs.base }}
+          TESTS_PASS: ${{ steps.tests.outputs.passed }}
           TESTED: ${{ steps.tests.outputs.crates }}
         run: |
           ./target/debug/cave-tdd-check \
-            --base "${{ steps.base.outputs.base }}" \
+            --base "$BASE" \
             --branch HEAD \
             --tests-pass="$TESTS_PASS" \
             --tested="$TESTED" \
@@ -101,6 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -135,6 +139,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Run hook smoke harness
         run: |
           chmod +x scripts/tdd_check.sh scripts/tdd_check_smoke.sh

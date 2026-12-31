@@ -2,10 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    branches: [main, develop]
+    branches: [main]
 
 # Default to read-only token. Individual jobs that need more (e.g.
 # uploading artifacts via id-token, commenting on PRs) opt in explicitly.
@@ -27,6 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.95"
@@ -39,6 +41,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Members cover every crate and are resolvable by Dependabot
         # Dependabot cannot expand a member glob that spans two directory
         # levels; see the header of the script for the failure it caused.
@@ -50,6 +54,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: No home folder and no address of a person in the files
         run: python3 scripts/check_private_details.py
 
@@ -59,11 +65,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Tests of the scripts, the image and the workflows
         run: python3 -m unittest discover -s scripts/tests
 
   check:
-    name: Check (${{ matrix.toolchain }})
+    name: Check
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -71,6 +79,8 @@ jobs:
         toolchain: ["1.95", "stable"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ matrix.toolchain }}
@@ -89,6 +99,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.95"
@@ -101,15 +114,25 @@ jobs:
         # files and needs the protobuf compiler on PATH.
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
       - name: Run cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked --message-format=json \
+            -- --cap-lints warn > "$RUNNER_TEMP/clippy-messages.jsonl" || true
+      - name: Check Clippy findings
+        # When it is red, it also shows the list that would fit, for whoever has
+        # repaired something. A number in it may only become smaller.
+        run: |
+          messages="$RUNNER_TEMP/clippy-messages.jsonl"
+          python3 scripts/clippy_known.py "$messages" --base HEAD^1 && exit 0
+          python3 scripts/clippy_known.py "$messages" --write && cat clippy-known.toml
+          exit 1
 
   test:
     name: Test
-    # A draft waits: see CONTRIBUTING.md.
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.95"
@@ -130,6 +153,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.95"
@@ -153,6 +178,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.95"

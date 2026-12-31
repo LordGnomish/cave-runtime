@@ -40,7 +40,7 @@ cave-<name>                      <count>  <count> <Δ>
 ```
 
 - [ ] `cargo fmt --all -- --check` passes
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes
+- [ ] `cargo clippy --workspace --all-targets` finds nothing new (see "What Clippy finds" in CONTRIBUTING.md)
 - [ ] `cargo test --workspace --all-targets` passes
 - [ ] `cargo test -p cave-<name> --test parity_self_audit` passes
       (every crate touched)

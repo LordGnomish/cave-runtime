@@ -73,7 +73,7 @@ cargo test -p cave-<crate>                      # passes
 git commit -am "[GREEN] cave-<crate>: implement <feature>"
 
 # 3. REFACTOR (optional): tighten, dedupe against cave-kernel primitives
-cargo clippy -p cave-<crate> -- -D warnings
+cargo clippy -p cave-<crate>       # nothing new, see "What Clippy finds"
 cargo fmt --all
 git commit -am "refactor(cave-<crate>): use cave-kernel::watch for <feature>"
 ```
@@ -137,18 +137,35 @@ git checkout -B <branch>
 
 ## Drafts
 
-Open a pull request as a draft while you work on it. A draft runs the quick
-checks: the form, both versions of Rust that have to build it, Clippy, every
-test of the workspace with the current Rust, the documentation and the licences.
+Open a pull request as a draft while you work on it. A draft runs nearly
+everything: the form, both versions of Rust that have to build it, Clippy, every
+test of the workspace with both of them, real containers and networks, the
+documentation and the licences.
 
-What takes long waits until the pull request is marked as ready for review: the
-tests with the oldest Rust that is supported, real containers and networks, the
+Three more wait until the pull request is marked as ready for review: the
 quickstart and three nodes, the image and the programs of a release. From then
 on they run with every push. Wait for them before the merge: GitHub shows a job
 that a draft leaves out as skipped, and counts that as passed. They run on
 `main` as well, except for the programs of a release, which nothing builds again
 before the tag. Pull requests that are checked together, on a branch that has
 all of them, need that branch to be ready.
+
+### What Clippy finds
+
+The code came with many places that Clippy does not like. `clippy-known.toml`
+says how many there are, for each crate and each kind, and the check `Clippy`
+compares. More than in the list is red. Fewer is red too, until the list says
+the smaller number, so nobody can use up what somebody else has repaired. A
+number in the list may only become smaller, and a new line is not allowed.
+
+When you have repaired something, the red check shows the list that fits now.
+Or make it yourself, with the Rust 1.95 of the check:
+
+```bash
+cargo clippy --workspace --all-targets --locked --message-format=json \
+  -- --cap-lints warn > /tmp/clippy.jsonl
+python3 scripts/clippy_known.py /tmp/clippy.jsonl --write
+```
 
 ## Pull-Request checklist
 
@@ -159,7 +176,8 @@ The PR template will surface this automatically. Manual version:
       `docs(scope): …`, `refactor(scope): …`, `chore(scope): …`.
 - [ ] RED commit precedes GREEN commit for every new test.
 - [ ] `cargo fmt --all -- --check` passes.
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes.
+- [ ] `cargo clippy --workspace --all-targets` finds nothing new (see
+      [What Clippy finds](#what-clippy-finds)).
 - [ ] `cargo test --workspace --all-targets` passes; no new `#[ignore]`.
 - [ ] `cargo test -p <crate> --test parity_self_audit` passes for every
       crate touched.
@@ -169,6 +187,9 @@ The PR template will surface this automatically. Manual version:
 - [ ] `PARITY_REPORT.md` updated where Charter gate state changed.
 - [ ] 4-track delta: backend + portal + cavectl + observability, all four
       in the same PR (or `infra_only = true` documented in the manifest).
+- [ ] After a change of a `uses:` line in a workflow: `gh actions-lock
+      --no-narrow` was run, and the new `.github/workflows/actions.lock` is in
+      the same commit.
 - [ ] DCO sign-off on every commit (`git commit -s`).
 - [ ] If the PR is LLM-assisted, include a `Co-Authored-By: <model>`
       trailer.
